@@ -2942,6 +2942,12 @@ Gaps found while using the app for real projects.
 - [x] Esc closes the Check for Updates window, after Settings or a dialog drawn over it; only the
       mouse could close it (#2957). An update that is installing keeps it open
       — claimed: justinjohn0306, branch bugfix/r2.9-esc-update-window
+- [x] Rust setup says what to do when rustup is on the computer without a selected toolchain
+      (Homebrew's rustup ships only `rustup`; `cargo` appears after `rustup default`), instead of
+      pointing at rustup.rs, whose installer refuses to run over an existing install (#2252): the
+      engine inventory finds rustup, the Rust setup step, status line and modal say to run
+      `rustup default stable`, and so does a new build's missing-cargo stop
+      — claimed: kaovilai, branch bugfix/rustup-toolchain-message
 
 ### R2.10 Pinned builds
 Owner: maintainers · Status: in progress

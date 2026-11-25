@@ -215,3 +215,5 @@ Later
 Check quietly
 When the app opens, check quietly for a newer Craft Anything and say so on Home. The check uses the ArtCraft release catalog or GitHub. These servers can see your public IP address and other connection metadata. No answer is fine.
 Craft Anything doesn't set the time limit of {builder}'s own commands, so this limit reaches only the ones it runs through Craft Anything. A command that runs long is named in the build's feed.
+Set up the Rust toolchain
+rustup is on this computer. Run `rustup default stable` in a terminal.
