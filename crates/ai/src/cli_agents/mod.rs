@@ -1469,10 +1469,9 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     }
     // Here the adapter's process runs the agent in its folder (`AgentAdapter::in_folder`); on
     // another computer over SSH it's the folder chosen there, else the agent keeps its own.
-    if remote.is_some()
-        && let (Some(var), Some(dir)) = (adapter.folder_var(), spec.options.config_dir_text())
-    {
-        env.push((var, dir.to_string()));
+    // The sign-in check uses the same helper, so both read the same account.
+    if remote.is_some() {
+        env.extend(adapters::remote_folder_env(adapter.folder_var(), &spec.options));
     }
     if remote.is_some() {
         env.extend(adapter.remote_run_env());
