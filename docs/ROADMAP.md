@@ -562,6 +562,7 @@ Every round spends the person's money or quota. One that can't do anything shoul
 - [ ] Hold a coding agent run over SSH to the limit: ask the agent on the other computer what it
       is billed to (its sign-in check, run over ssh) and hold it as a local one. Until then the
       project page, Settings and the feed say the limit doesn't hold it
+      — claimed: AlexJoaquimPereira, branch bugfix/r5.3-ssh-spending-limit
 - [x] Send an output bound on OpenAI-compatible services, so an answer can't run past the size
       its spending hold priced: every request to a remote one (OpenAI, Gemini, OpenRouter and any
       other service) carries the request's bound as `max_tokens` (`max_completion_tokens` at
