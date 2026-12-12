@@ -20,6 +20,8 @@ fn remote_sign_in_reads_through_ssh_and_keeps_the_chosen_folder() {
         assert_eq!(claude.account.as_deref(), Some("someone@example.com"));
         let codex = adapters.for_agent("codex").remote_sign_in("box", "codex", &options, None).expect("a Codex status through ssh");
         assert_eq!(codex.billing, Some(Billing::ApiKey));
+        let other = adapters.for_agent("codex").remote_sign_in("box-other", "codex", &options, None);
+        assert!(other.is_none(), "another provider's status doesn't describe this build's billing");
         return;
     }
 
@@ -30,6 +32,12 @@ fn remote_sign_in_reads_through_ssh_and_keeps_the_chosen_folder() {
         &ssh,
         r#"#!/bin/sh
 case "$*" in
+  *config.toml*)
+    case "$*" in
+      *box-other*) printf '%s\n' 'model_provider = "proxy"' ;;
+      *) printf '%s\n' 'model_provider = "openai"' ;;
+    esac
+    ;;
   *"auth status --json"*)
     case "$*" in
       *"CLAUDE_CONFIG_DIR=$CRAFT_EXPECTED_FOLDER"*) ;;

@@ -5829,10 +5829,14 @@ fn a_remote_signed_out_claude_build_stops_before_it_starts_but_codex_does_not() 
     let adapters = AgentAdapters::built_in();
     let status = |signed_in| crate::SignIn { signed_in, ..Default::default() };
     let claude = adapters.for_agent("claude-code");
-    let error = super::remote_signed_out_error("claude-code", "box", "claude", claude.as_ref(), &status(false)).expect("refused");
+    let options = crate::BackendOptions::default();
+    let error = super::remote_signed_out_error("claude-code", "box", "claude", &options, claude.as_ref(), &status(false)).expect("refused");
     assert!(error.message.contains("Claude Code isn't signed in on box"), "{}", error.message);
     assert!(error.remediation.unwrap_or_default().contains("auth login"));
-    assert!(super::remote_signed_out_error("claude-code", "box", "claude", claude.as_ref(), &status(true)).is_none(), "a signed-in one goes on");
+    assert!(super::remote_signed_out_error("claude-code", "box", "claude", &options, claude.as_ref(), &status(true)).is_none(), "a signed-in one goes on");
     let codex = adapters.for_agent("codex");
-    assert!(super::remote_signed_out_error("codex", "box", "codex", codex.as_ref(), &status(false)).is_none(), "Codex may use another provider's key");
+    assert!(
+        super::remote_signed_out_error("codex", "box", "codex", &options, codex.as_ref(), &status(false)).is_none(),
+        "Codex may use another provider's key"
+    );
 }

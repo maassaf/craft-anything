@@ -564,10 +564,12 @@ Every round spends the person's money or quota. One that can't do anything shoul
       Codex answer with the same status check as a local one: an API-key answer counts its reported
       spending against the project's limit (Claude Code also gets what is left as
       `--max-budget-usd`), a plan answer doesn't, and an unreadable answer leaves the build unheld
-      and says so in the feed; a signed-out Claude Code stops before it starts, as locally, while a
-      signed-out Codex leaves its own error because it may use another provider's key. The project
-      page says which remote builders are checked, and the feed distinguishes an agent that can't
-      be asked from an answer it couldn't read — branch bugfix/r5.3-ssh-spending-limit
+      and says so in the feed; Codex's host config is read first, so another provider's build is
+      unknown rather than counted as a plan; a signed-out Claude Code stops before it starts, as
+      locally, while a signed-out Codex leaves its own error because it may use another provider's
+      key. The project page says which remote builders are checked, and the feed distinguishes an
+      agent that can't be asked from an answer it couldn't read — branch
+      bugfix/r5.3-ssh-spending-limit
 - [x] Send an output bound on OpenAI-compatible services, so an answer can't run past the size
       its spending hold priced: every request to a remote one (OpenAI, Gemini, OpenRouter and any
       other service) carries the request's bound as `max_tokens` (`max_completion_tokens` at

@@ -273,7 +273,8 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
     /// The plain-words fix for a remote sign-in that failed, when this adapter can name one.
-    fn remote_sign_in_fix(&self, _host: &str, _program: &str) -> Option<String> {
+    /// `options` are the backend's saved options, so the fix can use the same folder the run will.
+    fn remote_sign_in_fix(&self, _host: &str, _program: &str, _options: &BackendOptions) -> Option<String> {
         None
     }
     /// The plain-words fix when sign-in preflight or ACP startup fails. Login stays in the CLI.
@@ -798,8 +799,15 @@ impl AgentAdapter for ClaudeCode {
         true
     }
 
-    fn remote_sign_in_fix(&self, host: &str, program: &str) -> Option<String> {
-        Some(format!("Sign in on {host} with `{program} auth login`, then start the build again."))
+    fn remote_sign_in_fix(&self, host: &str, program: &str, options: &BackendOptions) -> Option<String> {
+        let env = remote_folder_env(self.folder_var(), options);
+        let remote = if env.is_empty() {
+            format!("{} auth login", crate::ssh::shell_quote(program))
+        } else {
+            super::remote_command(program, vec!["auth".to_string(), "login".to_string()], &env)
+        };
+        let ssh = format!("ssh {} -- {}", crate::ssh::shell_quote(host), crate::ssh::shell_quote(&remote));
+        Some(format!("Sign in on {host} by running `{ssh}`, then start the build again."))
     }
 
     /// The account its `.claude.json` names (`oauthAccount`), kept there while the sign-in itself
@@ -1036,8 +1044,12 @@ impl AgentAdapter for Codex {
     }
 
     /// The same check on the computer the build runs on (R5.3). Codex has no folder option, and
-    /// `login status` reports the plan or key that computer uses.
+    /// `login status` reports the plan or key that computer uses. Its config is read first: with
+    /// another provider configured, that status doesn't describe this build's billing (#2490).
     fn remote_sign_in(&self, host: &str, program: &str, _options: &BackendOptions, stop: Option<&CancelToken>) -> Option<crate::billing::SignIn> {
+        if !codex_remote_uses_openai(host, stop)? {
+            return None;
+        }
         let line = super::remote_command(program, vec!["login".to_string(), "status".to_string()], &[]);
         let out = ssh_run(host, &line, Duration::from_secs(15), stop).ok()?;
         codex_sign_in_from_output(&out)
@@ -1255,18 +1267,38 @@ fn codex_models(json: &str) -> Vec<String> {
     c.models.into_iter().map(|m| m.slug).collect()
 }
 
+/// Whether Codex on an SSH host is set up for OpenAI, from the same `config.toml` the local check
+/// reads (`$CODEX_HOME`, else `~/.codex`). `None`: the file's answer couldn't be read, so billing
+/// stays unknown. The file may hold keys; it is parsed and dropped, never logged.
+fn codex_remote_uses_openai(host: &str, stop: Option<&CancelToken>) -> Option<bool> {
+    const CONFIG_LINE: &str = "f=\"${CODEX_HOME:-$HOME/.codex}/config.toml\"; if [ -f \"$f\" ]; then cat \"$f\" || exit 1; else exit 0; fi";
+    let out = ssh_run(host, CONFIG_LINE, Duration::from_secs(10), stop).ok()?;
+    if !out.success || out.stdout_truncated {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    codex_provider_is_openai(&text)
+}
+
 /// Whether the `config.toml` in Codex's home (`$CODEX_HOME`, else `~/.codex`) picks another provider.
 fn codex_has_another_provider() -> bool {
     let home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex")));
     home.and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok()).is_some_and(|c| codex_uses_another_provider(&c))
 }
 
+/// Whether Codex's `config.toml` is set up for OpenAI, in the profile it selects or at its top
+/// level. `None`: the config isn't valid TOML, so its provider can't be determined.
+fn codex_provider_is_openai(config: &str) -> Option<bool> {
+    let doc = config.parse::<toml::Table>().ok()?;
+    let profile = doc.get("profile").and_then(toml::Value::as_str).and_then(|p| doc.get("profiles")?.get(p)?.get("model_provider"));
+    let provider = profile.or_else(|| doc.get("model_provider")).and_then(toml::Value::as_str);
+    Some(provider.is_none_or(|p| p == "openai"))
+}
+
 /// Whether Codex's `config.toml` picks a model provider other than OpenAI, in the profile it
 /// selects or at its top level.
 fn codex_uses_another_provider(config: &str) -> bool {
-    let Ok(doc) = config.parse::<toml::Table>() else { return false };
-    let profile = doc.get("profile").and_then(toml::Value::as_str).and_then(|p| doc.get("profiles")?.get(p)?.get("model_provider"));
-    profile.or_else(|| doc.get("model_provider")).and_then(toml::Value::as_str).is_some_and(|p| p != "openai")
+    codex_provider_is_openai(config) == Some(false)
 }
 
 /// Unknown output (including future CLI formats) is not a claim that the account is connected.
@@ -1638,8 +1670,20 @@ mod remote_billing_tests {
         let adapters = AgentAdapters::built_in();
         assert!(adapters.for_agent("claude-code").remote_signed_out_blocks());
         assert!(!adapters.for_agent("codex").remote_signed_out_blocks());
-        let fix = adapters.for_agent("claude-code").remote_sign_in_fix("box", "claude").expect("a remote sign-in fix");
-        assert!(fix.contains("box") && fix.contains("auth login"), "{fix}");
+        let options = BackendOptions::default();
+        let fix = adapters.for_agent("claude-code").remote_sign_in_fix("box", "claude", &options).expect("a remote sign-in fix");
+        assert!(fix.contains("ssh box -- 'claude auth login'"), "{fix}");
+
+        let folder = BackendOptions { config_dir: Some("~/accounts/work".into()), ..Default::default() };
+        let fix = adapters.for_agent("claude-code").remote_sign_in_fix("box", "claude", &folder).expect("a remote sign-in fix");
+        assert!(
+            fix.contains("ssh box -- 'env CLAUDE_CONFIG_DIR=\"$HOME\"/accounts/work claude auth login'"),
+            "the chosen folder is used and the remote command is quoted for the local shell: {fix}"
+        );
+
+        let spaced = BackendOptions::default();
+        let fix = adapters.for_agent("claude-code").remote_sign_in_fix("box", "/opt/my claude", &spaced).expect("a remote sign-in fix");
+        assert!(fix.contains(&crate::ssh::shell_quote("/opt/my claude")), "a path with spaces stays one word: {fix}");
     }
 
     /// The remote check puts the program and the chosen folder through the shared shell quoting,
@@ -1665,7 +1709,7 @@ mod remote_billing_tests {
 
 #[cfg(test)]
 mod codex_login_tests {
-    use super::{codex_login_status, codex_uses_another_provider};
+    use super::{codex_login_status, codex_provider_is_openai, codex_uses_another_provider};
 
     /// #2490: a Codex set up with another provider reads as signed out to `codex login status`.
     #[test]
@@ -1678,6 +1722,12 @@ mod codex_login_tests {
         let profiles = "model_provider = \"proxy\"\nprofile = \"work\"\n[profiles.work]\nmodel_provider = \"openai\"\n";
         assert!(!codex_uses_another_provider(profiles), "the selected profile's provider wins");
         assert!(codex_uses_another_provider("profile = \"local\"\n[profiles.local]\nmodel_provider = \"ollama\"\n"));
+        // The remote check needs the same answer, but an unreadable config is unknown rather than
+        // silently OpenAI.
+        assert_eq!(codex_provider_is_openai(""), Some(true), "no provider setting is OpenAI's default");
+        assert_eq!(codex_provider_is_openai(other), Some(false));
+        assert_eq!(codex_provider_is_openai("model_provider = [\n"), None);
+        assert_eq!(codex_provider_is_openai("model_provider = \"openai\"\n"), Some(true));
     }
 
     #[test]

@@ -1041,7 +1041,9 @@ impl Worker {
                 // Claude Code reports a signed-out account the same way locally, and the local
                 // build refuses before any work. Codex may be using another provider's key,
                 // which `login status` can't see, so its signed-out answer doesn't block.
-                if let Some(e) = sign_in.as_ref().and_then(|s| remote_signed_out_error(&entry.config.model, host, &program, adapter.as_ref(), s)) {
+                if let Some(e) =
+                    sign_in.as_ref().and_then(|s| remote_signed_out_error(&entry.config.model, host, &program, &entry.options, adapter.as_ref(), s))
+                {
                     return Err(e);
                 }
                 agent_billing = sign_in.and_then(|s| s.billing);
@@ -2385,11 +2387,18 @@ fn not_signed_in(agent: &str, before: bool) -> String {
 /// The error a remote sign-in check gives when it finds the agent signed out and that stops the
 /// build, as it does locally. Codex can use another provider's key, which `login status` doesn't
 /// see, so its signed-out answer leaves the run's own error instead.
-fn remote_signed_out_error(agent: &str, host: &str, program: &str, adapter: &dyn crate::cli_agents::AgentAdapter, status: &crate::SignIn) -> Option<ToolError> {
+fn remote_signed_out_error(
+    agent: &str,
+    host: &str,
+    program: &str,
+    options: &crate::BackendOptions,
+    adapter: &dyn crate::cli_agents::AgentAdapter,
+    status: &crate::SignIn,
+) -> Option<ToolError> {
     if status.signed_in || !adapter.remote_signed_out_blocks() {
         return None;
     }
-    let fix = adapter.remote_sign_in_fix(host, program).unwrap_or_else(|| format!("Sign in on {host}, then start the build again."));
+    let fix = adapter.remote_sign_in_fix(host, program, options).unwrap_or_else(|| format!("Sign in on {host}, then start the build again."));
     Some(ToolError::new(ErrorCode::BadSettings, format!("{} isn't signed in on {host}.", crate::cli_agents::display_for(agent))).with_remediation(fix))
 }
 
