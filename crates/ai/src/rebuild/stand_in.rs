@@ -96,6 +96,16 @@ impl StandIns {
         true
     }
 
+    /// The project's latest run says it finished, before it is seen to have stopped, as a real
+    /// run does for a moment.
+    pub fn finishing(&self, root: &Path) -> bool {
+        let all = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(h) = all.iter().rev().find(|h| h.root == root) else { return false };
+        let done = RunEvent::Finished { ok: true, message: "Done.".into(), paused: false };
+        h.feed.lock().unwrap_or_else(PoisonError::into_inner).record_and_send(done, &h.tx);
+        true
+    }
+
     /// The project's latest run finishes well ("Done.").
     pub fn finish(&self, root: &Path) -> bool {
         self.send(root, RunEvent::Finished { ok: true, message: "Done.".into(), paused: false })

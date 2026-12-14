@@ -261,6 +261,7 @@ fn main() -> eframe::Result {
                 // `setup_context` installs the font stack.
                 let mut app = CraftApp::new(engine, hub);
                 CraftApp::setup_context(&cc.egui_ctx);
+                app.system_notices = true;
                 #[cfg(windows)]
                 if let renderer::Pick::Chain { set_aside: Some(s), .. } = pick {
                     use craft_anything_ui_egui::RendererSetAside as Said;

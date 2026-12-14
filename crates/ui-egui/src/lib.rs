@@ -750,6 +750,14 @@ pub struct CraftApp {
     pub pausing: std::collections::HashSet<PathBuf>,
     /// A build asked something since the last frame: the taskbar flashes if the window is behind.
     attention: bool,
+    /// What to say in a system notification, one line each, at the next tick.
+    notices: Vec<String>,
+    /// Show that as a system notification too. The desktop app turns it on; tests don't.
+    pub system_notices: bool,
+    /// The answer being worked on reported an error.
+    chat_failed: bool,
+    /// The person stopped the answer being worked on.
+    chat_stopped: bool,
     /// Jobs whose result goes into the conversation (a first look, an answer without an AI):
     /// what the Ask screen waits on and its Stop cancels.
     chat_jobs: Vec<u64>,
@@ -894,6 +902,10 @@ impl CraftApp {
             pending_consent: Default::default(),
             next_consent: 1,
             attention: false,
+            notices: Vec::new(),
+            system_notices: false,
+            chat_failed: false,
+            chat_stopped: false,
             view_dirty: true,
             last_view: None,
             applied_theme: None,
@@ -1886,6 +1898,8 @@ impl CraftApp {
             match started {
                 Ok(c) => {
                     self.conversation = Some(c);
+                    self.chat_failed = false;
+                    self.chat_stopped = false;
                     self.conversation_detaches = detach_workspace;
                 }
                 // The AI that was picked didn't start (it may be turned off), so the error is the
@@ -1925,6 +1939,7 @@ impl CraftApp {
     /// downloads and other jobs carry on.
     pub fn stop(&mut self) {
         if let Some(c) = self.conversation.as_mut() {
+            self.chat_stopped |= c.is_busy();
             c.stop();
         }
         for id in &self.chat_jobs {
@@ -1958,13 +1973,23 @@ impl CraftApp {
                 }
                 AgentEvent::TurnDone { backend, input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate } => {
                     self.view_dirty = true;
+                    // Here, not from "busy" between two frames: a short answer can begin and end in one.
+                    // A turn ends this way whatever happened, so an error in it is told apart.
+                    let failed = std::mem::take(&mut self.chat_failed);
+                    // Nothing to say about one the person stopped: they're here.
+                    if !std::mem::take(&mut self.chat_stopped) {
+                        self.notices.push(if failed { i18n::tr("The answer ended with an error.") } else { i18n::tr("The answer is ready.") });
+                    }
                     self.session_usage.tokens_incomplete |= tokens_unknown;
                     self.session_usage.add_turn(input_tokens, output_tokens, cost_usd, cost_is_estimate);
                     let cost = cost_usd.map(|c| format!(", ${c:.4}")).unwrap_or_default();
                     let usage = if tokens_unknown { "token count unknown".into() } else { format!("{input_tokens} in / {output_tokens} out") };
                     self.log(false, format!("{backend}: {usage}{cost}"));
                 }
-                AgentEvent::Error { message, .. } => self.log(true, message),
+                AgentEvent::Error { message, .. } => {
+                    self.chat_failed = true;
+                    self.log(true, message);
+                }
                 _ => {}
             }
         }
@@ -2592,9 +2617,15 @@ impl CraftApp {
         }
         self.read_facts(ctx);
         self.flush_settings(ctx);
-        // A build asked something while the window is behind others: flash it in the taskbar.
-        if std::mem::take(&mut self.attention) && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+        // Work ended or a question came while the window is behind others: flash it in the taskbar,
+        // and say what happened.
+        let (asked, mut notices) = (std::mem::take(&mut self.attention), std::mem::take(&mut self.notices));
+        if (asked || !notices.is_empty()) && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            notices.dedup();
+            if self.system_notices && !notices.is_empty() {
+                craft_anything_platform::notify::show(notices.join("\n"));
+            }
         }
         self.refresh_view();
         // A busy session needs another snapshot attempt even when the workbench is empty.
@@ -3841,5 +3872,54 @@ mod backend_snapshot_tests {
             app2.state.chat.iter().any(|item| matches!(item, ChatItem::User(t) if t == "First workbench")),
             "switching conversation mode must not clear existing chat history"
         );
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    /// Each poll hands out the next batch.
+    struct Answer(Vec<Vec<AgentEvent>>);
+
+    impl Conversation for Answer {
+        fn send(&mut self, _text: &str) {}
+        fn poll(&mut self) -> Vec<AgentEvent> {
+            if self.0.is_empty() { Vec::new() } else { self.0.remove(0) }
+        }
+        fn answer_consent(&mut self, _call_id: &str, _allow: bool) {}
+        fn stop(&mut self) {}
+        fn is_busy(&self) -> bool {
+            !self.0.is_empty()
+        }
+    }
+
+    #[test]
+    fn a_turn_with_an_error_is_not_announced_as_ready() {
+        let done =
+            AgentEvent::TurnDone { backend: "x".into(), input_tokens: 0, output_tokens: 0, tokens_unknown: false, cost_usd: None, cost_is_estimate: false };
+        let failed = AgentEvent::Error { message: "it didn't start".into(), remediation: None, log: None };
+        let mut app = demo::app(demo::engine(Mode::Beginner, true));
+        app.conversation = Some(Box::new(Answer(vec![vec![done.clone()]])));
+        app.poll_conversation();
+        let ready = std::mem::take(&mut app.notices);
+        // The error and the end of its turn arrive apart, with the next message sent between.
+        app.conversation = Some(Box::new(Answer(vec![vec![failed], vec![done]])));
+        app.poll_conversation();
+        app.send("again", false);
+        app.poll_conversation();
+        assert_eq!((ready.len(), app.notices.len()), (1, 1));
+        assert_ne!(ready, app.notices);
+    }
+
+    #[test]
+    fn a_stopped_answer_is_not_announced() {
+        let done =
+            AgentEvent::TurnDone { backend: "x".into(), input_tokens: 0, output_tokens: 0, tokens_unknown: false, cost_usd: None, cost_is_estimate: false };
+        let mut app = demo::app(demo::engine(Mode::Beginner, true));
+        app.conversation = Some(Box::new(Answer(vec![vec![done]])));
+        app.stop();
+        app.poll_conversation();
+        assert!(app.notices.is_empty(), "{:?}", app.notices);
     }
 }

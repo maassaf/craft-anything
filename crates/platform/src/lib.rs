@@ -11,6 +11,7 @@ pub mod cancel;
 pub mod capture;
 pub mod display;
 pub mod fs;
+pub mod notify;
 pub mod process;
 pub mod retry;
 pub mod serve;

@@ -1193,6 +1193,15 @@ impl ApiConversation {
                             remediation: Some("Start a new chat.".into()),
                             log: None,
                         });
+                        // The turn ends like any other: what watches for its end still sees one.
+                        agent.emit(AgentEvent::TurnDone {
+                            backend: agent.chain.get(agent.current).map(|s| s.name.clone()).unwrap_or_default(),
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            tokens_unknown: true,
+                            cost_usd: None,
+                            cost_is_estimate: false,
+                        });
                     }
                     busy2.store(false, Ordering::SeqCst);
                 }
@@ -1506,6 +1515,28 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("timed out: {all:?}");
+    }
+
+    struct Panics;
+
+    impl ChatModel for Panics {
+        fn turn(&mut self, _req: &TurnRequest<'_>, _on_delta: &mut dyn FnMut(Delta), _stop: &Stop) -> Result<TurnResult, ToolError> {
+            panic!("a bug in the model's code")
+        }
+        fn model(&self) -> String {
+            "panics".into()
+        }
+    }
+
+    #[test]
+    fn a_turn_that_panics_still_ends() {
+        let host = Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() });
+        let slot =
+            ModelSlot { name: "Fake".into(), model: Box::new(Panics), local: false, effort: None, max_turns: 10, context_tokens: 0, tools: Default::default() };
+        let mut c = ApiConversation::start(host, vec![slot], LoopConfig::default()).unwrap();
+        c.send("How does it work?");
+        let events = drain_until_done(&mut c, |_, _| {});
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
     }
 
     #[test]
