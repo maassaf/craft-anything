@@ -91,7 +91,7 @@ pub fn check(root: &Path) -> bool {
         lookups.0.0.insert(spec.toolset.title().to_string());
     }
     let awaiting_path = source.join("i18n").join(AWAITING);
-    let Ok(awaiting) = std::fs::read_to_string(&awaiting_path).map(|text| awaiting_keys(&text)) else {
+    let Some(awaiting) = awaiting_text(&awaiting_path).map(|text| awaiting_keys(&text)) else {
         eprintln!("i18n: can't read {}", awaiting_path.display());
         return false;
     };
@@ -114,22 +114,36 @@ pub fn check(root: &Path) -> bool {
     report.problems.is_empty()
 }
 
-/// A language's catalog files (`i18n/<code>/*.tsv`), joined in name order as `build.rs` joins them.
-fn catalog_text(dir: &Path) -> Option<String> {
+/// A folder's files ending in `ext`, joined in name order with a line break between files; `None`
+/// when the folder or an entry can't be read.
+fn text_files(dir: &Path, ext: &str) -> Option<String> {
     // An entry that can't be read fails the check rather than leaving a file out.
     let mut files = std::fs::read_dir(dir).ok()?.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>().ok()?;
-    files.retain(|p| p.extension().is_some_and(|x| x == "tsv"));
+    files.retain(|p| p.extension().is_some_and(|x| x == ext));
     files.sort();
     let mut text = String::new();
     for file in files {
-        text.push_str(&std::fs::read_to_string(file).ok()?);
-        text.push('\n');
+        let body = std::fs::read_to_string(file).ok()?;
+        text.push_str(&body);
+        if !body.is_empty() && !body.ends_with('\n') {
+            text.push('\n');
+        }
     }
     Some(text)
 }
 
-/// The list of strings that may be missing from the catalogs for now, beside them in `i18n/`.
-const AWAITING: &str = "awaiting.txt";
+/// A language's catalog files (`i18n/<code>/*.tsv`), joined in name order as `build.rs` joins them.
+fn catalog_text(dir: &Path) -> Option<String> {
+    text_files(dir, "tsv")
+}
+
+/// Strings awaiting translation, one file per PR under `i18n/awaiting/`, joined in name order.
+fn awaiting_text(dir: &Path) -> Option<String> {
+    text_files(dir, "txt")
+}
+
+/// Folder of strings that may be missing from the catalogs for now, beside them in `i18n/`.
+const AWAITING: &str = "awaiting";
 
 /// A catalog's keys, read as the app reads them (`i18n::parse`): a key with an empty translation
 /// shows in English, so it isn't translated.
@@ -159,11 +173,11 @@ fn compare(lookups: &BTreeSet<String>, awaiting: &BTreeSet<String>, catalogs: &[
     let mut problems = Vec::new();
     let mut counts = Vec::new();
     for key in awaiting.difference(lookups) {
-        problems.push(format!("{AWAITING}: {key:?} isn't shown anywhere; take it out of the list"));
+        problems.push(format!("i18n/{AWAITING}/: {key:?} isn't shown anywhere; take it out of the list"));
     }
     for key in awaiting.intersection(lookups) {
         if catalogs.iter().all(|(_, keys)| keys.contains(key)) {
-            problems.push(format!("{AWAITING}: {key:?} is translated in every catalog now; take it out of the list"));
+            problems.push(format!("i18n/{AWAITING}/: {key:?} is translated in every catalog now; take it out of the list"));
         }
     }
     for (code, keys) in catalogs {
@@ -238,10 +252,22 @@ mod tests {
         assert_eq!(catalog_keys("Open\t \n  # Close\tx\nCopy\tKopieren\n"), set(&["Copy"]));
     }
 
-    /// The list in the repository parses, so CI's check reads what's committed.
+    #[test]
+    fn the_awaiting_fragments_are_read_in_name_order() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("r5.5-later.txt"), "Later\n").unwrap();
+        std::fs::write(dir.path().join("r5.4-first.txt"), "# comment\n\nFirst").unwrap();
+        std::fs::write(dir.path().join("notes.md"), "Ignored\n").unwrap();
+        let text = awaiting_text(dir.path()).expect("fragments are readable");
+        assert_eq!(text, "# comment\n\nFirst\nLater\n");
+        assert_eq!(awaiting_keys(&text), set(&["First", "Later"]));
+        assert!(awaiting_text(&dir.path().join("missing")).is_none());
+    }
+
+    /// The fragments in the repository parse, so CI's check reads what's committed.
     #[test]
     fn the_committed_list_is_readable() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/ui-egui/src/i18n").join(AWAITING);
-        assert!(std::fs::read_to_string(path).is_ok());
+        assert!(awaiting_text(&path).is_some(), "awaiting fragments are readable");
     }
 }
