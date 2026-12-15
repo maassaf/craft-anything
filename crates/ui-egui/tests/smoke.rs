@@ -3307,7 +3307,7 @@ fn settings_controls_change_builds_art_and_studying() {
     assert_eq!(h.state().settings.build.picture_good_enough, Some(80.0));
     h.get_by_label("Budget for a new project");
     h.get_by_label(
-        "A build stops and asks once API keys were billed this much for it. Only builds billed to an API key count. A coding agent on an API key is checked between its turns, so one turn may go over. When a build starts, Craft Anything asks an agent over SSH what it is billed to: if it uses an API key, its reported spending counts against this limit (an agent that takes a budget cap also stops itself at what is left); where Craft Anything can't ask whether it uses an API key, this limit doesn't hold its builds. Each project keeps its own once created.",
+        "A build stops and asks once API keys were billed this much for it. Only builds billed to an API key count. A coding agent on an API key is checked between its turns, so one turn may go over. When a build starts, Craft Anything asks an agent over SSH what it is billed to: if it uses an API key, its reported spending counts against this limit (an agent that takes a budget cap also stops itself at what is left); where Craft Anything can't ask whether it uses an API key or can't read the answer, this limit doesn't hold its builds. Each project keeps its own once created.",
     );
     h.get_by_label("Plugins").click();
     h.run_steps(2);
