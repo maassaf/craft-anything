@@ -392,6 +392,7 @@ impl http::Reply for StreamState {
 
 impl ChatModel for Anthropic {
     fn turn(&mut self, req: &TurnRequest<'_>, on_delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<TurnResult, ToolError> {
+        stop.check().map_err(|e| e.with_details(json!({ http::UNSENT_KEY: true })))?;
         let agent = http::stream_agent(self.stream_limit);
         let count = Count::of(&self.backend, &self.model, &req.tag).map(|c| Count { stop: Some(stop), ..c });
         let (body, call) = http::post_json(&agent, "Anthropic", &self.url("messages"), &self.headers(), &self.body(req), count)?;

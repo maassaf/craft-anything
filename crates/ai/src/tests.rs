@@ -525,6 +525,7 @@ fn a_local_server_is_reachable_only_when_it_lists_models() {
     assert!(of("Real").is_ok(), "{reach:?}");
 }
 
+mod cancellation;
 pub(crate) mod requests;
 
 fn sse(events: &[Value]) -> String {

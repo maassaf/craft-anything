@@ -445,6 +445,8 @@ impl OpenAi {
         on_delta: &mut dyn FnMut(Delta),
         stop: &Stop,
     ) -> Result<TurnResult, ToolError> {
+        // Every compatibility retry enters here too, after the previous request may have stopped.
+        stop.check().map_err(|e| e.with_details(json!({ http::UNSENT_KEY: true })))?;
         let agent = http::stream_agent(self.stream_limit);
         let count = Count::of(&self.backend, &self.model, &req.tag).map(|c| Count { stop: Some(stop), ..c });
         let (body, call) = http::post_json(&agent, &self.label, &self.url("chat/completions"), &self.headers(), &self.body_with(req, bound), count)
@@ -625,13 +627,22 @@ impl OpenAi {
 impl ChatModel for OpenAi {
     fn turn(&mut self, req: &TurnRequest<'_>, on_delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<TurnResult, ToolError> {
         let (mut unbounded, mut afforded) = (false, false);
+        let mut prior_unknown = false;
         let mut attempt = req.clone();
         loop {
             let bound = if unbounded { None } else { self.bound(req) };
-            let e = match self.stream_once(&attempt, bound, on_delta, stop) {
+            let mut e = match self.stream_once(&attempt, bound, on_delta, stop) {
                 Err(e) => e,
                 done => return done,
             };
+            // An unsent retry cannot erase the possible cost of an earlier attempt.
+            if prior_unknown
+                && e.code == ErrorCode::Cancelled
+                && let Some(Value::Object(details)) = e.details.as_mut()
+            {
+                details.remove(http::UNSENT_KEY);
+            }
+            prior_unknown |= !http::never_answered(&e);
             if !self.recover(&e, req, bound, &mut unbounded, &mut afforded) {
                 return Err(e);
             }
