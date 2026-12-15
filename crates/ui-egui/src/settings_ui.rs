@@ -1594,10 +1594,13 @@ fn builds(app: &mut CraftApp, ui: &mut Ui) {
             changed |= number(ui, &mut b.command_limit_minutes, craft_anything_engine::settings::COMMAND_LIMIT_MINUTES, "", &minutes);
         },
     );
-    row(
+    row_with_subtitle(
         ui,
         "Spending limit for new projects",
-        "A build stops and asks once API keys were billed this much for it. Only builds billed to an API key count. A coding agent on an API key is checked between its turns, so one turn may go over; one run over SSH isn't checked. Each project keeps its own once created.",
+        // Looked up here so the translation coverage check sees this description.
+        &tr(
+            "A build stops and asks once API keys were billed this much for it. Only builds billed to an API key count. A coding agent on an API key is checked between its turns, so one turn may go over. When a build starts, Craft Anything asks an agent over SSH what it is billed to: if it uses an API key, its reported spending counts against this limit (an agent that takes a budget cap also stops itself at what is left); where Craft Anything can't ask whether it uses an API key, this limit doesn't hold its builds. Each project keeps its own once created.",
+        ),
         |ui| {
             let mut on = b.spending_limit_usd.is_some();
             if widgets::toggle(ui, &mut on, "Stop at a limit").changed() {

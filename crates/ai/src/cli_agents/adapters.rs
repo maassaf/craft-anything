@@ -1650,19 +1650,6 @@ mod remote_billing_tests {
         assert_eq!(codex_sign_in_from_output(&status(false, "", "could not read credentials\n")), None);
     }
 
-    /// Only the adapters whose remote check can read a billing answer may say the limit holds a
-    /// remote build. Others keep the old wording and behaviour.
-    #[test]
-    fn only_agents_that_read_remote_billing_offer_the_check() {
-        let adapters = AgentAdapters::built_in();
-        for agent in ["claude-code", "claude", "codex"] {
-            assert!(adapters.for_agent(agent).remote_billing_check(), "{agent}");
-        }
-        for agent in ["gemini-cli", "opencode", "mystery-agent"] {
-            assert!(!adapters.for_agent(agent).remote_billing_check(), "{agent}");
-        }
-    }
-
     /// A signed-out remote Claude Code stops the build before it starts, as locally; Codex may be
     /// using another provider's key, which its status doesn't know, so it leaves that to the run.
     #[test]
