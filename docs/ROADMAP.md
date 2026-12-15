@@ -447,6 +447,7 @@ only when it's green and a maintainer has fully reviewed it, code as well as wor
       — claimed: javapriyan, branch bugfix/r5.2-catalog-duplicate-and-stray-checks
 - [ ] `i18n/awaiting.txt` is still one shared list that PRs append to, so two UI changes that
       each list strings awaiting translation still conflict there (#1465)
+      — claimed: AlexJoaquimPereira, branch chore/r5.2-awaiting-fragments
 
 ### R5.3 A builder that can't make progress stops
 Owner: open · Status: todo
