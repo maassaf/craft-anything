@@ -566,6 +566,8 @@ pub const ENGINES: &[ExternalEngine] = &[
             "brave",
             "brave-browser",
             "brave-browser-stable",
+            "vivaldi",
+            "vivaldi-stable",
         ],
         exes_windows: &["chrome.exe", "msedge.exe", "brave.exe"],
         known_paths: CHROMIUM_PATHS,
