@@ -169,6 +169,19 @@ const DECLARED: &[Declared] = &[
         mid_turn_notes: Given::No,
         shell: ShellLimit::NotByUs,
     },
+    // Vibe reads MCP servers from its config.toml files, where Setup registers ours
+    // (~/.vibe/config.toml), but a `-p` run's own arguments name none of its own, and
+    // `--auto-approve` decides what it may do without asking.
+    Declared {
+        id: "vibe",
+        path: Path::Argv,
+        tool_server: Given::NotYet(
+            "a run hands it no server of its own; its saved config (~/.vibe/config.toml) may hold ours from Setup, but no headless run has confirmed it reads it for this build",
+        ),
+        approvals: Given::No,
+        mid_turn_notes: Given::No,
+        shell: ShellLimit::NotByUs,
+    },
     // Any other CLI: the prompt as its last argument, its output streamed as text.
     Declared {
         id: "plain",

@@ -27,6 +27,7 @@ pub const ENV_KEYS: &[&str] = &[
     "KIMI_CODE_HOME",
     "FACTORY_HOME_OVERRIDE",
     "ANTIGRAVITY_HOME",
+    "VIBE_HOME",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -162,6 +163,9 @@ pub enum Shape {
     LocalArray,
     /// `{transport: "stdio", enabled: true, command, args}`
     TransportStdio,
+    /// `{transport: "stdio", command, args}`: Vibe's `[[mcp_servers]]` entry in `~/.vibe/config.toml`
+    /// names the transport, not a `type`, and takes no `enabled` flag.
+    VibeStdio,
     /// `{command, args, enabled: true}`
     Enabled,
     /// `{command, args, startup_timeout_sec: 30}`
@@ -229,6 +233,7 @@ impl Client {
             Shape::StdioAllTools => json!({"type": "stdio", "command": program, "args": args, "tools": ["*"]}),
             Shape::LocalArray => json!({"type": "local", "command": command, "enabled": true}),
             Shape::TransportStdio => json!({"transport": "stdio", "enabled": true, "command": program, "args": args}),
+            Shape::VibeStdio => json!({"transport": "stdio", "command": program, "args": args}),
             Shape::Enabled => json!({"command": program, "args": args, "enabled": true}),
             Shape::WithStartupTimeout => json!({"command": program, "args": args, "startup_timeout_sec": 30}),
             Shape::Codex => {
@@ -456,6 +461,19 @@ pub fn clients(host: &Host) -> Vec<Client> {
     // WorkBuddy
     let wb = h.join(".workbuddy");
     add("workbuddy", "WorkBuddy", wb.join("mcp.json"), vec![wb.clone()], Format::Jsonc, vec!["mcpServers"], Shape::Plain, Some(wb.join("skills")));
+
+    // Mistral Vibe: user config in ~/.vibe/config.toml (or $VIBE_HOME), MCP servers under mcp_servers.
+    let vibe_home = host.var("VIBE_HOME").unwrap_or_else(|| h.join(".vibe"));
+    add(
+        "vibe",
+        "Mistral Vibe",
+        vibe_home.join("config.toml"),
+        vec![vibe_home.clone()],
+        Format::Toml,
+        vec!["mcp_servers"],
+        Shape::VibeStdio,
+        Some(vibe_home.join("skills")),
+    );
 
     // DeepSeek harness: its config is a patch list we don't edit automatically.
     let dsh = host.var("DSH_HOME").unwrap_or_else(|| h.join(".dsh"));

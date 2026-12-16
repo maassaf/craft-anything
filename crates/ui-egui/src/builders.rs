@@ -437,6 +437,16 @@ pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
             }
         }
     });
+    // Opening the list looks for agents on this computer again (at most every 30 s), so an
+    // agent installed after the app started — Mistral Vibe, say — shows up here without a
+    // separate Detect first, even when the start-up scan already found others. The trigger
+    // fires on the click, not per frame, so headless tests are unaffected.
+    let now = ui.ctx().input(|i| i.time);
+    let last = ui.ctx().data_mut(|d| d.get_temp::<f64>(egui::Id::unique("built-by-last-detect")));
+    if r.response.clicked() && !app.detecting && last.is_none_or(|at| now - at > 30.0) {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("built-by-last-detect"), now));
+        app.detect_backends();
+    }
     widgets::named(r.response, "Built by");
     if let Some(p) = pick {
         app.state.make.ai = p;

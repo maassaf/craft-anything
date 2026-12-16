@@ -58,6 +58,7 @@ pub const KNOWN: &[(&str, &str, &str)] = &[
     ("devin", "devin", "Devin"),
     ("kimi-code", "kimi", "Kimi Code CLI"),
     ("zcode", "zcode", "ZCode"),
+    ("vibe", "vibe", "Mistral Vibe"),
 ];
 
 pub fn program_for(agent: &str) -> String {
@@ -4321,7 +4322,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         reg.register(Arc::new(EchoAgent));
         assert_eq!(
             format!("{reg:?}"),
-            r#"["claude-code", "codex", "gemini-cli", "opencode", "antigravity", "hermes", "maki", "aider", "copilot", "grok", "dsh", "devin", "kimi-code", "zcode", "echo-agent"]"#
+            r#"["claude-code", "codex", "gemini-cli", "opencode", "antigravity", "hermes", "maki", "aider", "copilot", "grok", "dsh", "devin", "kimi-code", "vibe", "zcode", "echo-agent"]"#
         );
     }
 
