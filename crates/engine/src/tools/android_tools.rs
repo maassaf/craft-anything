@@ -104,6 +104,17 @@ pub fn specs() -> Vec<ToolSpec> {
             android_components_list,
         ),
         spec(
+            "android_frameworks_find",
+            "App frameworks",
+            "Say which frameworks an APK is built with (Flutter, React Native, .NET MAUI or Xamarin, Unity, Godot, Compose Multiplatform, Cordova, Capacitor, web pages in a WebView, Jetpack Compose, Android Views, and whether its code is Kotlin), each with the files and class names that say so and a strength (strong, medium, weak), and which one most likely draws the screens. Reads file names and the DEX files' class names from a typed signal table; Kotlin Multiplatform's shared code leaves no marker of its own.",
+            "See what an Android app was made with.",
+            Android,
+            e | Effects::CARRIES_TARGET_CONTENT,
+            Requires::Nothing,
+            schema_of::<FrameworksParams>,
+            android_frameworks_find,
+        ),
+        spec(
             "engines_apktool_check",
             "Is Apktool available?",
             "Report whether Apktool is installed (Settings path, managed engine store, then PATH) and its version. Craft Anything's built-in resource and manifest decoders need nothing installed; Apktool is optional.",
@@ -134,6 +145,104 @@ fn d_insn_limit() -> usize {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrameworksParams {
+    /// Absolute path of the APK; the active target when omitted.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+fn android_frameworks_find(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    use craft_anything_analysis::android_frameworks::{self, Strength};
+    let p: FrameworksParams = parse_params(params)?;
+    let pkg = load_pkg(ctx, p.path.as_deref(), true)?;
+    let (dexes, warnings) = parse_dexes(&pkg);
+    // For App Bundles, scope file-name signals to the inspected base module (`base/`) so a
+    // feature module's files cannot attribute a framework to the base screens.
+    let files: Vec<&str> = pkg
+        .zip
+        .as_ref()
+        .map(|z| {
+            z.entries
+                .iter()
+                .filter_map(|e| match pkg.module.as_deref() {
+                    Some(prefix) => e.name.strip_prefix(prefix),
+                    None => Some(e.name.as_str()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Read type descriptors from each DEX's type ID table (not the raw string pool) so string
+    // literals that resemble class descriptors cannot fabricate framework signals.
+    let classes: Vec<String> =
+        dexes.iter().flat_map(|(_, d)| (0..d.header.type_ids).map(|i| d.type_desc(i))).filter(|s| s.starts_with('L') && s.ends_with(';')).collect();
+    // Resource types with entries, from the resource table (file paths may be shortened).
+    let mut lims = warn_lims(&warnings);
+    let table_file = if pkg.module.is_some() { "resources.pb" } else { "resources.arsc" };
+    let types: Vec<String> = match member(&pkg, table_file) {
+        Some(Ok(b)) => {
+            let parsed = if pkg.module.is_some() {
+                craft_anything_formats::aapt_proto::parse_table(&b, 1)
+            } else {
+                arsc::parse(&b, arsc::Limits { max_entries: 1, ..arsc::Limits::default() })
+            };
+            match parsed {
+                Ok(t) => t.packages.iter().flat_map(|p| p.types.iter().filter(|t| t.entry_count > 0).map(|t| t.name.clone())).collect(),
+                Err(e) => {
+                    lims.push(Limitation::new("resources_unreadable", format!("{table_file}: {e}")));
+                    Vec::new()
+                }
+            }
+        }
+        Some(Err(e)) => {
+            lims.push(Limitation::new("resources_unreadable", format!("{table_file}: {e}")));
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
+    let f = android_frameworks::detect(files.iter().copied(), classes.iter().map(String::as_str), &type_refs);
+    lims.push(Limitation::new(
+        "signals_from_names",
+        "Read from file and class names only: renamed files or classes obfuscated past their package names hide a framework, and Kotlin Multiplatform's shared code leaves no marker of its own.",
+    ));
+    if pkg.dexes.is_empty() {
+        lims.push(Limitation::new("no_dex", "No DEX file was read, so only file names were looked at (a split APK keeps code in its base)."));
+    }
+    let name_of = |id: &'static str| -> &'static str { f.found.iter().find(|x| x.framework == id).map(|x| x.name).unwrap_or(id) };
+    let summary = match f.primary {
+        Some(p) => format!(
+            "{}: screens most likely drawn with {}; found {}.",
+            pkg.input.name,
+            name_of(p),
+            f.found
+                .iter()
+                .map(|x| format!(
+                    "{} ({})",
+                    x.name,
+                    match x.strength {
+                        Strength::Strong => "strong",
+                        Strength::Medium => "medium",
+                        Strength::Weak => "weak",
+                    }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None if f.found.is_empty() => format!("{}: no known framework's signals found.", pkg.input.name),
+        None => format!("{}: no framework clearly draws the screens; found {}.", pkg.input.name, f.found.iter().map(|x| x.name).collect::<Vec<_>>().join(", ")),
+    };
+    let confidence = if f.found.iter().any(|x| x.strength == Strength::Strong) { Confidence::Observed } else { Confidence::Inferred };
+    let b = ev(ctx, "android_frameworks_find", &pkg, json!({"path": p.path}))
+        .result(json!({"primary": f.primary, "found": f.found, "files_read": files.len(), "class_names_read": classes.len()}))
+        .summary(summary)
+        .confidence(confidence)
+        .limitations(lims)
+        .coverage(Coverage::complete(files.len() as u64));
+    Ok(ToolOutput::evidence(b.build()?))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageParams {
     /// Absolute path of the APK; the active target when omitted.
@@ -273,6 +382,11 @@ struct Pkg {
     /// (name, bytes)
     dexes: Vec<(String, Vec<u8>)>,
     warnings: Vec<String>,
+    /// For an App Bundle: the module read (`base/`). Its files sit under it, and its XML is
+    /// protocol buffers, not binary XML.
+    module: Option<String>,
+    /// What this read leaves out of a bundle or set, as a typed limitation (code, text).
+    scope: Option<(&'static str, String)>,
 }
 
 fn is_root_dex(name: &str) -> bool {
@@ -281,7 +395,7 @@ fn is_root_dex(name: &str) -> bool {
 
 fn load_pkg(ctx: &Ctx<'_>, path: Option<&str>, want_dex: bool) -> Result<Pkg, ToolError> {
     let input = static_input::load(ctx, path, MAX_APK)?;
-    let mut pkg = Pkg { zip: None, dexes: Vec::new(), warnings: Vec::new(), input };
+    let mut pkg = Pkg { zip: None, dexes: Vec::new(), warnings: Vec::new(), input, module: None, scope: None };
     if dex::is_dex(&pkg.input.bytes) {
         pkg.dexes.push((pkg.input.name.clone(), pkg.input.bytes.to_vec()));
         return Ok(pkg);
@@ -290,13 +404,49 @@ fn load_pkg(ctx: &Ctx<'_>, path: Option<&str>, want_dex: bool) -> Result<Pkg, To
         return Err(ToolError::unsupported(format!("{} is not an APK or DEX file", pkg.input.name))
             .with_remediation("Pass an .apk (or a classes.dex); run triage to see what this file is."));
     }
-    let z =
+    let mut z =
         zip::parse(&pkg.input.bytes, 500_000).map_err(|e| ToolError::new(ErrorCode::NotSupported, format!("Couldn't read the APK's ZIP directory: {e}")))?;
+    // An App Bundle: check its base module before looking for nested APKs (an AAB can package an
+    // APK under `base/root/` as a resource).
+    if !z.entries.iter().any(|e| e.name == "AndroidManifest.xml") && z.entries.iter().any(|e| e.name == "base/manifest/AndroidManifest.xml") {
+        pkg.scope = Some((
+            "bundle_base_module_only",
+            "Read the base module of this App Bundle; its other modules (feature modules, configuration splits) are not read here. Native code and assets are counted in the base module only.".into(),
+        ));
+        pkg.module = Some("base/".into());
+    } else if !z.entries.iter().any(|e| e.name == "AndroidManifest.xml") {
+        match base_of_set(&pkg.input.bytes, &z, &ctx.cancel)? {
+            SetBase::Found(name, base) => {
+                // A split APK set (.apks, .xapk): read its base APK, the one whose manifest names no split.
+                pkg.warnings.push(format!("read the base APK {name} of this split APK set; other splits (resources, native code, features) are not read here"));
+                pkg.input.bytes = base.into();
+                z = zip::parse(&pkg.input.bytes, 500_000)
+                    .map_err(|e| ToolError::new(ErrorCode::NotSupported, format!("Couldn't read the base APK's ZIP directory: {e}")))?;
+            }
+            SetBase::Truncated(total) => {
+                pkg.warnings.push(format!(
+                    "stopped scanning for a base APK after the first {MAX_SET_APKS} of {total} APK entries in the archive; a base APK may still exist beyond the limit"
+                ));
+            }
+            SetBase::BudgetExhausted { inspected, total } => {
+                pkg.warnings.push(format!(
+                    "stopped scanning for a base APK after inspecting {inspected} of {total} APK entries because the cumulative decompression budget ({MAX_SET_DECOMPRESS_TOTAL} bytes) was reached; a base APK may still exist"
+                ));
+            }
+            SetBase::Incomplete { unreadable, total } => {
+                pkg.warnings.push(format!(
+                    "could not inspect {unreadable} of {total} APK candidate(s) while searching for a base APK (unreadable entry or truncated manifest); a base APK may still exist"
+                ));
+            }
+            SetBase::NotFound => {}
+        }
+    }
+    let dex_dir = if pkg.module.is_some() { "base/dex/" } else { "" };
     if want_dex {
         let mut total = 0u64;
-        let mut names: Vec<&zip::ZipEntry> = z.entries.iter().filter(|e| is_root_dex(&e.name)).collect();
+        let mut names: Vec<&zip::ZipEntry> = z.entries.iter().filter(|e| e.name.strip_prefix(dex_dir).is_some_and(is_root_dex)).collect();
         // classes.dex, classes2.dex, classes3.dex … in load order.
-        names.sort_by_key(|e| e.name.trim_start_matches("classes").trim_end_matches(".dex").parse::<u32>().unwrap_or(1));
+        names.sort_by_key(|e| e.name.trim_start_matches(dex_dir).trim_start_matches("classes").trim_end_matches(".dex").parse::<u32>().unwrap_or(1));
         for e in names {
             ctx.cancel.check()?;
             if total.saturating_add(e.uncompressed_size) > MAX_DEX_TOTAL {
@@ -316,15 +466,128 @@ fn load_pkg(ctx: &Ctx<'_>, path: Option<&str>, want_dex: bool) -> Result<Pkg, To
     Ok(pkg)
 }
 
+/// Most APKs looked at when finding a set's base.
+const MAX_SET_APKS: usize = 256;
+/// Most total bytes decompressed across all candidate APKs while finding a set's base.
+const MAX_SET_DECOMPRESS_TOTAL: u64 = MAX_APK;
+
+#[derive(Debug)]
+enum SetBase {
+    Found(String, Vec<u8>),
+    NotFound,
+    Truncated(usize),
+    BudgetExhausted { inspected: usize, total: usize },
+    Incomplete { unreadable: usize, total: usize },
+}
+
+/// The base APK of a split APK set: its name and bytes. Prioritizes likely base filenames before
+/// applying `MAX_SET_APKS`, enforces a cumulative decompression budget across candidates,
+/// distinguishes an incomplete scan from confirmed absence, and propagates cancellation.
+fn base_of_set(bytes: &[u8], z: &zip::ZipArchive, cancel: &crate::CancelToken) -> Result<SetBase, ToolError> {
+    base_of_set_with_budget(bytes, z, cancel, MAX_SET_DECOMPRESS_TOTAL)
+}
+
+fn base_of_set_with_budget(bytes: &[u8], z: &zip::ZipArchive, cancel: &crate::CancelToken, budget: u64) -> Result<SetBase, ToolError> {
+    let mut apks: Vec<&zip::ZipEntry> = z.entries.iter().filter(|e| !e.is_dir && e.name.to_ascii_lowercase().ends_with(".apk")).collect();
+    // Prioritize likely base filenames BEFORE applying the candidate cap so `splits/base-master.apk`
+    // is not crowded out by hundreds of configuration split APKs.
+    apks.sort_by_key(|e| {
+        let n = e.name.to_ascii_lowercase();
+        let file = n.rsplit('/').next().unwrap_or(n.as_str());
+        !(file == "base.apk" || file == "base-master.apk" || file.ends_with("-master.apk"))
+    });
+    let total = apks.len();
+    let truncated = total > MAX_SET_APKS;
+    apks.truncate(MAX_SET_APKS);
+    let mut remaining = budget;
+    let mut inspected = 0usize;
+    let mut unreadable = 0usize;
+    for e in apks {
+        cancel.check()?;
+        if remaining == 0 || e.uncompressed_size > remaining {
+            return Ok(SetBase::BudgetExhausted { inspected, total });
+        }
+        let inner = match zip::read_entry(bytes, e, remaining) {
+            Ok(b) => {
+                remaining = remaining.saturating_sub(b.len() as u64);
+                inspected += 1;
+                b
+            }
+            Err(zip::ZipError::TooLarge(_)) => {
+                return Ok(SetBase::BudgetExhausted { inspected, total });
+            }
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
+        };
+        let Ok(iz) = zip::parse(&inner, 500_000) else {
+            unreadable += 1;
+            continue;
+        };
+        let Some(m) = iz.entries.iter().find(|x| x.name == "AndroidManifest.xml") else {
+            unreadable += 1;
+            continue;
+        };
+        let Ok(manifest_bytes) = zip::read_entry(&inner, m, MAX_MEMBER) else {
+            unreadable += 1;
+            continue;
+        };
+        let Ok(doc) = axml::parse(&manifest_bytes) else {
+            unreadable += 1;
+            continue;
+        };
+        // A truncated manifest can drop root attributes (including `split`), so it cannot
+        // establish that this candidate is the base APK; record it as unreadable and keep scanning.
+        if doc.truncated {
+            unreadable += 1;
+            continue;
+        }
+        let mut saw_manifest = false;
+        let mut is_split = false;
+        for n in &doc.nodes {
+            if let axml::Node::Start { name, attributes, .. } = n
+                && name == "manifest"
+            {
+                saw_manifest = true;
+                if attributes.iter().any(|a| a.name == "split" && !a.value.is_empty()) {
+                    is_split = true;
+                }
+            }
+        }
+        if saw_manifest && !is_split {
+            return Ok(SetBase::Found(e.name.clone(), inner));
+        }
+    }
+    Ok(if truncated {
+        SetBase::Truncated(total)
+    } else if unreadable > 0 {
+        SetBase::Incomplete { unreadable, total }
+    } else {
+        SetBase::NotFound
+    })
+}
+
 fn member(pkg: &Pkg, name: &str) -> Option<Result<Vec<u8>, String>> {
     let z = pkg.zip.as_ref()?;
+    let name = match (&pkg.module, name) {
+        (Some(m), "AndroidManifest.xml") => format!("{m}manifest/AndroidManifest.xml"),
+        (Some(m), n) => format!("{m}{n}"),
+        (None, n) => n.to_string(),
+    };
     let e = z.entries.iter().find(|e| e.name == name)?;
     Some(zip::read_entry(&pkg.input.bytes, e, MAX_MEMBER).map_err(|e| e.to_string()))
+}
+
+/// A compiled XML file of the package: binary XML in an APK, protocol buffers in a bundle.
+fn parse_xml(pkg: &Pkg, bytes: &[u8]) -> Result<axml::Document, craft_anything_formats::FormatError> {
+    if pkg.module.is_some() { craft_anything_formats::aapt_proto::parse(bytes) } else { axml::parse(bytes) }
 }
 
 fn parse_dexes(pkg: &Pkg) -> (Vec<(&str, dex::Dex<'_>)>, Vec<String>) {
     let mut out = Vec::new();
     let mut warnings = pkg.warnings.clone();
+    warnings.extend(pkg.scope.iter().map(|(_, t)| t.clone()));
     for (name, bytes) in &pkg.dexes {
         match dex::parse(bytes) {
             Ok(d) => {
@@ -399,7 +662,7 @@ fn android_package_show(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
     // Manifest
     let mut manifest_coverage = Coverage { status: CoverageStatus::Partial, ..Coverage::default() };
     let (manifest, manifest_xml) = match member(&pkg, "AndroidManifest.xml") {
-        Some(Ok(b)) => match axml::parse(&b) {
+        Some(Ok(b)) => match parse_xml(&pkg, &b) {
             Ok(doc) => {
                 if !doc.truncated {
                     manifest_coverage.status = CoverageStatus::Complete;
@@ -507,18 +770,23 @@ fn android_package_show(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
         })
         .collect();
     // Native libraries
+    // A bundle keeps them under its module (`base/lib/<abi>/`, `base/assets/`).
+    let root = pkg.module.as_deref().unwrap_or("");
     let mut libs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for e in z.entries.iter().filter(|e| !e.is_dir) {
-        let parts: Vec<&str> = e.name.split('/').collect();
+        let Some(rel) = e.name.strip_prefix(root) else { continue };
+        let parts: Vec<&str> = rel.split('/').collect();
         if let ["lib", abi, file] = parts.as_slice()
             && libs.values().map(Vec::len).sum::<usize>() < 10_000
         {
             libs.entry((*abi).to_string()).or_default().push(json!({"name": file, "bytes": e.uncompressed_size, "compression": e.method_name()}));
         }
     }
-    let assets = z.entries.iter().filter(|e| e.name.starts_with("assets/")).count();
-    let res_files = z.entries.iter().filter(|e| e.name.starts_with("res/")).count();
-    let has_arsc = z.entries.iter().any(|e| e.name == "resources.arsc");
+    let (assets_dir, res_dir) = (format!("{root}assets/"), format!("{root}res/"));
+    let assets = z.entries.iter().filter(|e| e.name.starts_with(&assets_dir)).count();
+    let res_files = z.entries.iter().filter(|e| e.name.starts_with(&res_dir)).count();
+    let table_names = [format!("{root}resources.arsc"), format!("{root}resources.pb")];
+    let has_arsc = z.entries.iter().any(|e| table_names.contains(&e.name));
     let m = manifest.clone().unwrap_or_default();
     let sig_desc = if schemes.is_empty() {
         "no signature found".to_string()
@@ -540,11 +808,12 @@ fn android_package_show(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
         if libs.is_empty() { "no ABI".to_string() } else { libs.keys().cloned().collect::<Vec<_>>().join(", ") },
         sig_desc,
     );
+    lims.extend(pkg.scope.iter().map(|(code, text)| Limitation::new(*code, text.clone())));
     lims.extend(warn_lims(&warnings));
     let b = ev(ctx, "android_package_show", &pkg, json!({"path": p.path, "include_manifest_xml": p.include_manifest_xml}))
         .result(json!({
             "package": m.package, "version_code": m.version_code, "version_name": m.version_name,
-            "min_sdk": m.min_sdk, "target_sdk": m.target_sdk, "max_sdk": m.max_sdk,
+            "min_sdk": m.min_sdk, "target_sdk": m.target_sdk, "max_sdk": m.max_sdk, "compile_sdk": m.compile_sdk,
             "manifest": manifest, "manifest_xml": manifest_xml,
             "signing": {"schemes": schemes, "v1": v1, "signing_block": block_json},
             "dex": dex_info, "native_libraries": libs,
@@ -637,7 +906,7 @@ fn android_components_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
                 .with_remediation("Check it's an APK; run core_target_triage to see what it is."));
         }
     };
-    let doc = axml::parse(&bytes).map_err(|e| format_err(e, "a binary AndroidManifest.xml"))?;
+    let doc = parse_xml(&pkg, &bytes).map_err(|e| format_err(e, "a compiled AndroidManifest.xml"))?;
     let m = axml::manifest(&doc);
     let rows: Vec<Value> = m
         .components
@@ -689,9 +958,16 @@ fn android_components_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
     if m.components.iter().any(|c| c.enabled == Some(false)) || m.application.enabled == Some(false) {
         lims.push(Limitation::new("disabled_components", "Components the manifest disables are still listed: the app can enable them while it runs."));
     }
+    if let Some((code, text)) = &pkg.scope {
+        lims.push(Limitation::new(*code, text.clone()));
+    }
+    lims.extend(warn_lims(&pkg.warnings));
     lims.extend(warn_lims(&doc.warnings));
-    let summary =
-        format!("{} component(s) in the manifest: {reachable} reachable from outside the app, {open} of those with no permission asked.", m.components.len());
+    let where_read = if pkg.module.is_some() { "base module's manifest" } else { "manifest" };
+    let summary = format!(
+        "{} component(s) in the {where_read}: {reachable} reachable from outside the app, {open} of those with no permission asked.",
+        m.components.len()
+    );
     let e = ev(ctx, "android_components_list", &pkg, serde_json::to_value(&p).unwrap_or(Value::Null))
         .result(json!({
             "path": pkg.input.path,
@@ -1113,20 +1389,30 @@ fn android_resources_read(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput
     let p: ResourcesParams = parse_params(params)?;
     let input = static_input::load(ctx, p.path.as_deref(), MAX_APK)?;
     let is_arsc = input.bytes.get(..2) == Some(&[0x02, 0x00]);
-    let pkg = if is_arsc { Pkg { input, zip: None, dexes: Vec::new(), warnings: Vec::new() } } else { load_pkg(ctx, p.path.as_deref(), false)? };
+    let pkg = if is_arsc {
+        Pkg { input, zip: None, dexes: Vec::new(), warnings: Vec::new(), module: None, scope: None }
+    } else {
+        load_pkg(ctx, p.path.as_deref(), false)?
+    };
+    let table_file = if pkg.module.is_some() { "resources.pb" } else { "resources.arsc" };
     let arsc_bytes: Vec<u8> = if is_arsc {
         pkg.input.bytes.to_vec()
     } else {
-        match member(&pkg, "resources.arsc") {
+        match member(&pkg, table_file) {
             Some(Ok(b)) => b,
-            Some(Err(e)) => return Err(ToolError::new(ErrorCode::NotSupported, format!("resources.arsc could not be read: {e}"))),
+            Some(Err(e)) => return Err(ToolError::new(ErrorCode::NotSupported, format!("{table_file} could not be read: {e}"))),
             None => {
-                return Err(ToolError::unsupported(format!("{} has no resources.arsc", pkg.input.name))
+                return Err(ToolError::unsupported(format!("{} has no {table_file}", pkg.input.name))
                     .with_remediation("Some APKs (feature splits, resource-less libraries) carry no compiled resources."));
             }
         }
     };
-    let table = arsc::parse(&arsc_bytes, arsc::Limits::default()).map_err(|e| format_err(e, "an Android resource table"))?;
+    let table = if pkg.module.is_some() {
+        craft_anything_formats::aapt_proto::parse_table(&arsc_bytes, arsc::Limits::default().max_entries)
+            .map_err(|e| format_err(e, "a bundle's resource table"))?
+    } else {
+        arsc::parse(&arsc_bytes, arsc::Limits::default()).map_err(|e| format_err(e, "an Android resource table"))?
+    };
     // The table names the unqualified locale "", people call it "default".
     let named = |l: &str| if l.is_empty() { "default".to_string() } else { l.to_string() };
     let wanted: BTreeSet<&str> = p.locale.iter().chain(&p.only_locales).map(|l| if l == "default" { "" } else { l.as_str() }).collect();
@@ -1158,6 +1444,10 @@ fn android_resources_read(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput
         Value::Null
     };
     let mut lims = warn_lims(&table.warnings);
+    if let Some((code, text)) = &pkg.scope {
+        lims.push(Limitation::new(*code, text.clone()));
+    }
+    lims.extend(warn_lims(&pkg.warnings));
     // The value-budget warning explains omitted values, so it is kept past warn_lims' cap.
     if let Some(w) = table.warnings.iter().skip(50).find(|w| w.starts_with("resource value budget")) {
         lims.push(Limitation::new("parse_warning", w.clone()));
@@ -1178,7 +1468,12 @@ fn android_resources_read(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput
         ));
     }
     if !not_found.is_empty() {
-        lims.push(Limitation::new("locales_not_found", format!("The app has no resources for {}.", not_found.join(", "))));
+        let msg = if pkg.module.is_some() {
+            format!("The inspected base module has no resources for {} (other App Bundle modules were not read).", not_found.join(", "))
+        } else {
+            format!("The app has no resources for {}.", not_found.join(", "))
+        };
+        lims.push(Limitation::new("locales_not_found", msg));
     }
     let mut xml = Vec::new();
     for f in p.xml_files.iter().take(16) {
@@ -1187,7 +1482,7 @@ fn android_resources_read(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput
             break;
         }
         match member(&pkg, f) {
-            Some(Ok(b)) => match axml::parse(&b) {
+            Some(Ok(b)) => match parse_xml(&pkg, &b) {
                 Ok(doc) => xml.push(json!({"path": f, "xml": doc.to_xml(256 * 1024), "warnings": doc.warnings})),
                 Err(e) => xml.push(json!({"path": f, "error": e.to_string()})),
             },
@@ -1314,6 +1609,179 @@ mod tests {
 
     fn apk() -> String {
         craft_anything_testkit::temp_file("notes.apk", &fx::notes_apk()).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_split_apk_set_is_read_through_its_base() {
+        use craft_anything_testkit::electron::zip_stored;
+        let split_manifest = fx::axml(&[
+            fx::AxNode::Start(
+                "manifest",
+                vec![
+                    fx::AxAttr { name: "package", res_id: None, val: fx::AxVal::Str("com.example.notes") },
+                    fx::AxAttr { name: "split", res_id: None, val: fx::AxVal::Str("config.en") },
+                ],
+            ),
+            fx::AxNode::End("manifest"),
+        ]);
+        let split = zip_stored(&[("AndroidManifest.xml", &split_manifest)]);
+        // The split comes first and is named like a base, so only its manifest tells them apart.
+        let set = zip_stored(&[("splits/base.apk", &split), ("splits/notes-main.apk", &fx::notes_apk())]);
+        let path = craft_anything_testkit::temp_file("notes.apks", &set).to_string_lossy().into_owned();
+        let e = Engine::new(crate::testing::session());
+        let single = call(&e, "android_package_show", json!({"path": apk()}));
+        let v = call(&e, "android_package_show", json!({"path": path}));
+        assert_eq!(v["result"]["package"], single["result"]["package"]);
+        assert_eq!(v["result"]["dex"].as_array().map(Vec::len), single["result"]["dex"].as_array().map(Vec::len));
+        assert!(
+            v["limitations"].as_array().unwrap().iter().any(|l| l["message"].as_str().is_some_and(|m| m.contains("splits/notes-main.apk"))),
+            "{}",
+            v["limitations"]
+        );
+        let c = call(&e, "android_classes_find", json!({"path": path, "query": "notes"}));
+        assert!(c["result"].to_string().len() > 2);
+        // A set with no base reads as before: an archive with no manifest at its root.
+        let only_split = craft_anything_testkit::temp_file("x.apks", &zip_stored(&[("a.apk", &split)])).to_string_lossy().into_owned();
+        let v = call(&e, "android_package_show", json!({"path": only_split}));
+        assert!(v["limitations"].as_array().unwrap().iter().any(|l| l["code"] == "no_manifest"));
+    }
+
+    #[test]
+    fn an_app_bundle_is_read_through_its_base_module() {
+        use craft_anything_testkit::electron::zip_stored;
+        fn var(mut v: usize) -> Vec<u8> {
+            let mut out = Vec::new();
+            loop {
+                let b = (v & 0x7f) as u8;
+                v >>= 7;
+                if v == 0 {
+                    out.push(b);
+                    return out;
+                }
+                out.push(b | 0x80);
+            }
+        }
+        let field = |num: u8, b: &[u8]| [vec![num << 3 | 2], var(b.len()), b.to_vec()].concat();
+        let attr = |ns: &str, name: &str, value: &str| field(4, &[field(1, ns.as_bytes()), field(2, name.as_bytes()), field(3, value.as_bytes())].concat());
+        let el = |name: &str, attrs: &[Vec<u8>], kids: &[Vec<u8>]| {
+            field(1, &[field(3, name.as_bytes()), attrs.concat(), kids.iter().map(|k| field(5, k)).collect::<Vec<_>>().concat()].concat())
+        };
+        let ns = craft_anything_formats::axml::ANDROID_NS;
+        let activity = el("activity", &[attr(ns, "name", ".Main"), attr(ns, "exported", "true")], &[]);
+        let manifest = el("manifest", &[attr("", "package", "com.example.bundle"), attr(ns, "versionCode", "3")], &[el("application", &[], &[activity])]);
+        // The DEX from the sample APK, placed where a bundle keeps it.
+        let apk_bytes = fx::notes_apk();
+        let z = craft_anything_formats::zip::parse(&apk_bytes, 100).unwrap();
+        let dex_entry = z.entries.iter().find(|e| e.name == "classes.dex").unwrap();
+        let dex_bytes = craft_anything_formats::zip::read_entry(&apk_bytes, dex_entry, 1 << 24).unwrap();
+        // resources.pb: one string, app_name = "Bundle Notes".
+        let string_value = field(2, &field(4, &field(2, &field(1, b"Bundle Notes"))));
+        let entry = field(3, &[field(1, &[0x08, 0]), field(2, b"app_name"), field(6, &string_value)].concat());
+        let ty = field(3, &[field(1, &[0x08, 1]), field(2, b"string"), entry].concat());
+        let table = field(2, &[field(1, &[0x08, 0x7f]), field(2, b"com.example.bundle"), ty].concat());
+        let aab = zip_stored(&[
+            ("base/manifest/AndroidManifest.xml", &manifest),
+            ("base/dex/classes.dex", &dex_bytes),
+            ("base/resources.pb", &table),
+            ("BundleConfig.pb", b""),
+        ]);
+        let path = craft_anything_testkit::temp_file("notes.aab", &aab).to_string_lossy().into_owned();
+        let e = Engine::new(crate::testing::session());
+        let v = call(&e, "android_package_show", json!({"path": path}));
+        assert_eq!((v["result"]["package"].as_str(), v["result"]["version_code"].as_str()), (Some("com.example.bundle"), Some("3")), "{}", v["summary"]);
+        assert_eq!(v["result"]["dex"].as_array().map(Vec::len), Some(1));
+        let comps = call(&e, "android_components_list", json!({"path": path}));
+        assert!(comps["result"].to_string().contains("com.example.bundle.Main"), "{}", comps["result"]);
+        let comp_codes: Vec<&str> = comps["limitations"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
+        assert!(comp_codes.contains(&"bundle_base_module_only"), "{comp_codes:?}");
+        let c = call(&e, "android_classes_find", json!({"path": path, "query": "notes"}));
+        let single = call(&e, "android_classes_find", json!({"path": apk(), "query": "notes"}));
+        assert_eq!(c["result"]["matches"].as_u64(), Some(2), "bundle fixture carries classes.dex only: {}", c["result"]);
+        assert_eq!(single["result"]["matches"].as_u64(), Some(3), "APK fixture carries classes.dex and classes2.dex: {}", single["result"]);
+        assert!(c["result"]["classes_total"].as_u64().is_some_and(|n| n > 0));
+        assert!(single["result"]["classes_total"].as_u64().unwrap() > c["result"]["classes_total"].as_u64().unwrap());
+        let r = call(&e, "android_resources_read", json!({"path": path}));
+        assert!(r["result"].to_string().contains("Bundle Notes"), "{}", r["result"]);
+        let r_fr = call(&e, "android_resources_read", json!({"path": path, "locale": "fr"}));
+        let res_lims = r_fr["limitations"].to_string();
+        assert!(res_lims.contains("bundle_base_module_only"), "{res_lims}");
+        assert!(res_lims.contains("inspected base module has no resources for fr"), "{res_lims}");
+
+        // Bundle framework detection ignores feature-module files and reads base/resources.pb.
+        let layout_entry = field(3, &[field(1, &[0x08, 0]), field(2, b"activity_main"), field(6, &string_value)].concat());
+        let layout_ty = field(3, &[field(1, &[0x08, 2]), field(2, b"layout"), layout_entry].concat());
+        let layout_table = field(2, &[field(1, &[0x08, 0x7f]), field(2, b"com.example.bundle"), layout_ty].concat());
+        let aab_fw = zip_stored(&[
+            ("base/manifest/AndroidManifest.xml", &manifest),
+            ("base/resources.pb", &layout_table),
+            ("feature/lib/arm64-v8a/libflutter.so", b"x"),
+            ("BundleConfig.pb", b""),
+        ]);
+        let fw_path = craft_anything_testkit::temp_file("fw.aab", &aab_fw).to_string_lossy().into_owned();
+        let fw = call(&e, "android_frameworks_find", json!({"path": fw_path}));
+        let found = fw["result"]["found"].to_string();
+        assert!(!found.contains("flutter"), "feature-module file must not signal Flutter: {found}");
+        assert!(found.contains("views") || found.contains("Android Views"), "base/resources.pb layout must signal Views: {found}");
+
+        // Base APK discovery enforces cumulative budget and distinguishes unreadable candidates.
+        let bad_set = zip_stored(&[("splits/broken.apk", b"not-a-zip")]);
+        let bad_z = craft_anything_formats::zip::parse(&bad_set, 100).unwrap();
+        assert!(matches!(
+            super::base_of_set(&bad_set, &bad_z, &crate::CancelToken::default()).unwrap(),
+            super::SetBase::Incomplete { unreadable: 1, total: 1 }
+        ));
+        let two_apks = zip_stored(&[("splits/a.apk", &[0u8; 1024]), ("splits/b.apk", &[0u8; 1024])]);
+        let two_z = craft_anything_formats::zip::parse(&two_apks, 100).unwrap();
+        assert!(matches!(
+            super::base_of_set_with_budget(&two_apks, &two_z, &crate::CancelToken::default(), 1500).unwrap(),
+            super::SetBase::BudgetExhausted { inspected: 1, total: 2 }
+        ));
+    }
+
+    #[test]
+    fn an_app_bundles_package_facts_count_its_base_modules_libraries_and_assets() {
+        use craft_anything_testkit::electron::zip_stored;
+        let aab = zip_stored(&[
+            ("base/manifest/AndroidManifest.xml", b""),
+            ("base/lib/arm64-v8a/libapp.so", b"x"),
+            ("base/lib/x86_64/libapp.so", b"x"),
+            ("base/lib/armeabi-v7a/libapp.so", b"x"),
+            ("base/assets/a.txt", b"1"),
+            ("base/assets/b.txt", b"2"),
+            ("base/resources.pb", b""),
+            ("lib/x86/not-in-a-module.so", b"x"),
+            ("BundleConfig.pb", b""),
+        ]);
+        let path = craft_anything_testkit::temp_file("libs.aab", &aab).to_string_lossy().into_owned();
+        let e = Engine::new(crate::testing::session());
+        let v = call(&e, "android_package_show", json!({"path": path}));
+        let r = &v["result"];
+        let abis: Vec<&str> = r["native_libraries"].as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+        assert_eq!(abis, ["arm64-v8a", "armeabi-v7a", "x86_64"], "{}", v["summary"]);
+        assert_eq!((r["assets"].as_u64(), r["has_resources_arsc"].as_bool()), (Some(2), Some(true)));
+        let codes: Vec<&str> = v["limitations"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
+        assert!(codes.contains(&"bundle_base_module_only"), "{codes:?}");
+        // Agrees with android_bundle_show on the same file.
+        let b = call(&e, "android_bundle_show", json!({"path": path}));
+        assert_eq!(b["result"]["parts"][0]["assets"], r["assets"]);
+        assert_eq!(b["result"]["parts"][0]["abis"].as_array().map(Vec::len), Some(3));
+        let text = v["limitations"].to_string();
+        assert!(!text.contains("native code and signing are not read"), "{text}");
+    }
+
+    #[test]
+    fn frameworks_are_named_with_what_says_so() {
+        let e = Engine::new(crate::testing::session());
+        let flutter = craft_anything_testkit::temp_file("f.apk", &craft_anything_testkit::flutter::flutter_apk()).to_string_lossy().into_owned();
+        let v = call(&e, "android_frameworks_find", json!({"path": flutter}));
+        assert_eq!(v["result"]["primary"], "flutter", "{}", v["summary"]);
+        let f = &v["result"]["found"][0];
+        assert_eq!((f["framework"].as_str(), f["strength"].as_str()), (Some("flutter"), Some("strong")));
+        assert!(f["evidence"].as_array().unwrap().iter().any(|x| x["kind"] == "file"));
+        let notes = call(&e, "android_frameworks_find", json!({"path": apk()}));
+        assert_ne!(notes["result"]["primary"], "flutter");
+        assert!(notes["result"]["class_names_read"].as_u64().unwrap() > 0);
+        assert!(!call_err(&e, "android_frameworks_find", json!({"path": "relative.apk"})).message.is_empty());
     }
 
     /// An APK whose manifest targets `target`, with one component for each export rule.

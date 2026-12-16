@@ -115,8 +115,10 @@ An app	Приложение
 An app or a file	Приложение или файл
 Analyse a JavaScript app	Проанализировать приложение JavaScript
 Analyse a page's JavaScript	Проанализировать JavaScript страницы
+Android SDK on this computer	Android SDK на этом компьютере
 Android app code (DEX)	Код приложения Android (DEX)
 Android app components	Компоненты приложения Android
+Android app in several files	Приложение Android из нескольких файлов
 Android app package	Пакет приложения Android
 Android apps	Приложения Android
 Android class	Класс Android
@@ -130,6 +132,8 @@ Answered by {name}	Отвечено: {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	Ответы поступают от {brain}. Чтобы собирать, настройте агент кодирования в Настройки → ИИ.
 App	Приложение
 App details on device	Сведения о приложении на устройстве
+App frameworks	Фреймворки приложения
+App state on device	Состояние приложения на устройстве
 Apple apps	Приложения Apple
 Apply	Применить
 Apply model options	Применить параметры модели
@@ -148,6 +152,7 @@ Ask before running anything	Спрашивать перед запуском ч�
 Ask each time	Спрашивать каждый раз
 Ask first	Сначала спросить
 Ask for a change	Попросить об изменении
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	Попросите изменение, например «строка поиска побольше» или «добавь экран настроек»
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	Попросить об изменении, например «кнопки побольше» или «добавить тёмный режим»
 Ask for a change, e.g. "make it faster" or "add a high-score table"	Попросить об изменении, например «сделать быстрее» или «добавить таблицу рекордов»
 Ask for a change, e.g. "make the header blue" or "add a contact form"	Попросить об изменении, например «сделать шапку синей» или «добавить форму контактов»
@@ -267,6 +272,7 @@ Compare two page captures	Сравнить два захвата страниц�
 Compare two runs	Сравнить два запуска
 Compare two screenshots	Сравнить два скриншота
 Comparing and rebuilding	Сравнение и пересборка
+Compiled Android code (ODEX/VDEX)	Скомпилированный код Android (ODEX/VDEX)
 Compiled Python file	Скомпилированный файл Python
 Connect	Подключить
 Connect agent apps	Подключить приложения-агенты
@@ -278,6 +284,7 @@ Context window	Окно контекста
 Continue	Продолжить
 Contradicted	Опровергнуто
 Control-flow graph: a map of every path a function can take, like a flowchart.	Граф потока управления: карта всех путей, по которым может пройти функция, как блок-схема.
+Controls on the screen	Элементы управления на экране
 Copies share the files it saves beside itself.	Копии делят файлы, которые она сохраняет рядом с собой.
 Copy a file off the phone	Скопировать файл с телефона
 Copy a file to the phone	Скопировать файл на телефон
@@ -578,6 +585,9 @@ Jobs ({n})	Задания ({n})
 Just a question: nothing was changed. Answered by	Просто вопрос: ничего не изменилось. Отвечено:
 Just ask	Просто спросите
 Just look inside	Просто загляните внутрь
+Record a walkthrough	Записать прохождение
+Replay a walkthrough	Повторить прохождение
+Tap, type and swipe	Нажатия, ввод и свайпы
 Work on my project	Работать над своим проектом
 Work on a project you already have	Работать над проектом, который у вас уже есть
 Pick its folder, say what you want, then press Start.	Выберите его папку, скажите, что хотите, затем нажмите «Старт».
@@ -959,6 +969,7 @@ Run a scripted Electron session	Запустить записанную сесс
 Run a scripted web session	Запустить записанную веб-сессию
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	Запустите инструмент из палитры команд (Ctrl/⌘ K) или выберите находку на панели «Доказательства».
 Run and watch a program	Запустить и наблюдать за программой
+Run on Android	Запустить на Android
 Run to study	Запустить для изучения
 Running	Выполняется
 Running processes	Выполняющиеся процессы
@@ -1052,6 +1063,7 @@ Start a GDB session	Запустить сессию GDB
 Start a Rizin debug session	Запустить отладочную сессию Rizin
 Start a rebuild	Запустить пересборку
 Start a stand-in backend	Запустить подставной бэкенд
+Start a virtual device	Запустить виртуальное устройство
 Start an activity	Запустить активность
 Start building	Начать сборку
 Start from them	Начать с них
@@ -1064,6 +1076,7 @@ Stop	Остановить
 Stop a pinned build	Остановить закреплённую сборку
 Stop a rebuild	Остановить пересборку
 Stop a stand-in backend	Остановить подставной бэкенд
+Stop a virtual device	Остановить виртуальное устройство
 Stop generated assets	Остановить генерируемые ресурсы
 Stop listing {folder}	Остановить список {folder}
 Stopped here	Остановлено здесь
@@ -1194,6 +1207,7 @@ Use {name}	Использовать {name}
 Value flow	Поток значений
 About	О программе
 Version	Версия
+Virtual devices	Виртуальные устройства
 Waiting	Ожидание
 Waiting for another build to finish: this one starts next.	Ожидание завершения другой сборки: эта начнётся следующей.
 Waiting for other builds to finish: {n} in line.	Ожидание завершения других сборок: {n} в очереди.
@@ -1247,7 +1261,7 @@ What's inside this archive?	Что внутри этого архива?
 Whatever Settings → AI builds with.	То, что указано в Настройки → ИИ для сборки.
 When a folder you pick has files	Когда выбранная вами папка содержит файлы
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	Когда конструктору нужно сделать выбор: показать его вам и ждать, или решить самому и сообщить, что он выбрал. Каждый проект может выбрать сам под полем ввода.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	Когда вы пересобираете приложение или игру, запустите её один раз, чтобы запечатлеть её окно и сравнить пересборку с ним. Она запускает эту программу.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	Когда вы пересобираете приложение или игру, запустите её один раз, чтобы запечатлеть её окно и сравнить пересборку с ним; Android-приложение устанавливается на подключённое устройство или эмулятор, и его экраны проходятся касаниями. Она запускает эту программу.
 Where am I	Где я
 Where is Ghidra installed?	Где установлен Ghidra?
 Where is the program?	Где находится программа?
@@ -1294,6 +1308,7 @@ Wrote {what} to {}	Записано {what} в {}
 You answered: {a}	Вы ответили: {a}
 You chose:	Вы выбрали:
 You're all set	Всё готово
+Your Android app is ready	Ваше приложение для Android готово
 Your app is ready	Ваше приложение готово
 Your brains	Ваши «мозги»
 Your fal.ai key	Ваш ключ fal.ai
@@ -1490,6 +1505,8 @@ Updated to {version}.	Обновлено до {version}.
 Use Releases or your package manager to update this installation.	Обновите эту установку через выпуски или менеджер пакетов.
 You're up to date.	Установлена последняя версия.
 {version} is available.	Доступна версия {version}.
+Set the default Android device	Выбрать устройство Android по умолчанию
+iOS app archive	Архив приложения iOS
 
 Custom endpoint	Свой адрес
 Custom LLM endpoint	Свой адрес LLM

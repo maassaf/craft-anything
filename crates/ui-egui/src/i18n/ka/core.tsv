@@ -167,8 +167,10 @@ An app	აპი
 An app or a file	აპი ან ფაილი
 Analyse a JavaScript app	JavaScript აპის ანალიზი
 Analyse a page's JavaScript	გვერდის JavaScript-ის ანალიზი
+Android SDK on this computer	Android SDK ამ კომპიუტერზე
 Android app code (DEX)	Android აპის კოდი (DEX)
 Android app components	Android აპის კომპონენტები
+Android app in several files	Android აპი რამდენიმე ფაილში
 Android app package	Android აპის პაკეტი
 Android apps	Android აპები
 Android class	Android კლასი
@@ -182,6 +184,8 @@ Answered by {name}	უპასუხა: {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	პასუხები მოდის {brain}-ისგან. ასაწყობად დააყენეთ პროგრამირების აგენტი აქ: პარამეტრები → AI.
 App	აპი
 App details on device	აპის დეტალები მოწყობილობაზე
+App frameworks	აპის ფრეიმვორკები
+App state on device	აპის მდგომარეობა მოწყობილობაზე
 Apple apps	Apple-ის აპები
 Approve an agent action	აგენტის მოქმედების დადასტურება
 Apps and games: keep refining until they look this alike to your pictures. Off, the likeness is only reported.	აპები და თამაშები: დახვეწის გაგრძელება, სანამ თქვენს სურათებს ამდენად არ დაემსგავსება. გამორთვისას მსგავსება მხოლოდ ანგარიშში ჩანს.
@@ -198,6 +202,7 @@ Ask before running anything	ნებისმიერი რამის გ�
 Ask each time	ყოველ ჯერზე კითხვა
 Ask first	ჯერ კითხვა
 Ask for a change	ცვლილების მოთხოვნა
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	მოითხოვეთ ცვლილება, მაგ. „უფრო დიდი ძიების ზოლი“ ან „დაამატე პარამეტრების ეკრანი“
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	მოითხოვეთ ცვლილება, მაგ. „უფრო დიდი ღილაკები“ ან „ბნელი რეჟიმის დამატება“
 Ask for a change, e.g. "make it faster" or "add a high-score table"	მოითხოვეთ ცვლილება, მაგ. „გახადე უფრო სწრაფი“ ან „რეკორდების ცხრილის დამატება“
 Ask for a change, e.g. "make the header blue" or "add a contact form"	მოითხოვეთ ცვლილება, მაგ. „ზედა ზოლი გახადე ლურჯი“ ან „საკონტაქტო ფორმის დამატება“
@@ -315,6 +320,7 @@ Compare two page captures	გვერდის ორი ანაბეჭდ�
 Compare two runs	ორი გაშვების შედარება
 Compare two screenshots	ეკრანის ორი ანაბეჭდის შედარება
 Comparing and rebuilding	შედარება და ხელახალი აწყობა
+Compiled Android code (ODEX/VDEX)	კომპილირებული Android კოდი (ODEX/VDEX)
 Compiled Python file	კომპილირებული Python ფაილი
 Connect	დაკავშირება
 Connect agent apps	აგენტის აპების დაკავშირება
@@ -325,6 +331,7 @@ Connected phone	დაკავშირებული ტელეფონი
 Continue	გაგრძელება
 Contradicted	უარყოფილია
 Control-flow graph: a map of every path a function can take, like a flowchart.	მართვის ნაკადის გრაფი: რუკა ყველა გზისა, რომლითაც ფუნქცია შეიძლება წავიდეს, ბლოკ-სქემის მსგავსად.
+Controls on the screen	ეკრანზე არსებული ელემენტები
 Copies share the files it saves beside itself.	ასლები იზიარებენ ფაილებს, რომლებსაც ის თავის გვერდით ინახავს.
 Copy a file off the phone	ტელეფონიდან ფაილის კოპირება
 Copy a file to the phone	ტელეფონზე ფაილის კოპირება
@@ -980,6 +987,7 @@ Run a scripted Electron session	Electron-ის სკრიპტული ს�
 Run a scripted web session	სკრიპტული ვებსესიის გაშვება
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	გაუშვით ხელსაწყო ბრძანებების პალიტრიდან (Ctrl/⌘ K) ან აირჩიეთ მიგნება „მტკიცებულებების“ პანელში.
 Run and watch a program	პროგრამის გაშვება და დაკვირვება
+Run on Android	Android-ზე გაშვება
 Run to study	გაშვება შესასწავლად
 Running	მუშაობს
 Running processes	გაშვებული პროცესები
@@ -1069,6 +1077,7 @@ Start a GDB session	GDB-ის სესიის დაწყება
 Start a Rizin debug session	Rizin-ის გამართვის სესიის დაწყება
 Start a rebuild	ხელახალი აწყობის დაწყება
 Start a stand-in backend	შემცვლელი ბექენდის გაშვება
+Start a virtual device	ვირტუალური მოწყობილობის გაშვება
 Start an activity	აქტივობის გაშვება
 Start building	აწყობის დაწყება
 Start from them	მათით დაწყება
@@ -1081,6 +1090,7 @@ Stop	შეწყვეტა
 Stop a pinned build	მიმაგრებული აწყობის შეწყვეტა
 Stop a rebuild	ხელახალი აწყობის შეწყვეტა
 Stop a stand-in backend	შემცვლელი ბექენდის შეწყვეტა
+Stop a virtual device	ვირტუალური მოწყობილობის გაჩერება
 Stop generated assets	რესურსების გენერირების შეწყვეტა
 Stop listing {folder}	{folder}-ის სიაში ჩვენების შეწყვეტა
 Stopped here	აქ შეჩერდა
@@ -1211,6 +1221,7 @@ Value flow	მნიშვნელობების ნაკადი
 About	შესახებ
 Version	ვერსია
 View	ხედი
+Virtual devices	ვირტუალური მოწყობილობები
 Waiting	ელოდება
 Waiting for another build to finish: this one starts next.	სხვა აწყობის დასრულების მოლოდინი: ეს შემდეგი დაიწყება.
 Waiting for other builds to finish: {n} in line.	სხვა აწყობების დასრულების მოლოდინი: რიგში: {n}.
@@ -1264,7 +1275,7 @@ What's inside this archive?	რა არის ამ არქივში?
 Whatever Settings → AI builds with.	რითაც აწყობს „პარამეტრები → AI“.
 When a folder you pick has files	როცა თქვენ მიერ არჩეულ საქაღალდეში ფაილებია
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	როცა შემქმნელს არჩევანის გაკეთება სჭირდება: გაჩვენოთ და დაელოდოს, თუ თავად გადაწყვიტოს და თქვას, რა აირჩია. ყოველ პროექტს შეუძლია თავისთვის აირჩიოს მოთხოვნის ველის ქვეშ.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	აპის ან თამაშის ხელახლა აწყობისას ერთხელ გაუშვით ის, რომ მისი ფანჯრის სურათი გადაიღოს და ხელახალი აწყობა მას შეადაროს. ეს იმ პროგრამას უშვებს.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	აპის ან თამაშის ხელახლა აწყობისას ერთხელ გაუშვით ის, რომ მისი ფანჯრის სურათი გადაიღოს და ხელახალი აწყობა მას შეადაროს; Android-აპი დაყენდება დაკავშირებულ მოწყობილობაზე ან ემულატორზე და მისი ეკრანები შეხებით გაივლება. ეს იმ პროგრამას უშვებს.
 Where am I	სად ვარ
 Where is Ghidra installed?	სად არის Ghidra დაყენებული?
 Where is the program?	სად არის პროგრამა?
@@ -1291,6 +1302,9 @@ Windows resources	Windows რესურსები
 Wireshark tools check	Wireshark ხელსაწყოების შემოწმება
 Without it, Deep mode uses Craft Anything's own decompiler, which is rougher.	მის გარეშე ღრმა რეჟიმი Craft Anything-ის საკუთარ დეკომპილატორს იყენებს, რომელიც უფრო უხეშია.
 Work on a project you already have	მუშაობა პროექტზე, რომელიც უკვე გაქვთ
+Record a walkthrough	გავლის ჩაწერა
+Replay a walkthrough	გავლის გამეორება
+Tap, type and swipe	შეხება, აკრეფა და გადასმა
 Work on my project	ჩემს პროექტზე მუშაობა
 Work out a copy's size	ასლის ზომის გამოთვლა
 Work out what an installed app is built on	იმის გარკვევა, რაზეა აგებული დაინსტალირებული აპი
@@ -1314,6 +1328,7 @@ Wrote {what} to {}	{what} ჩაიწერა აქ: {}
 You answered: {a}	თქვენ უპასუხეთ: {a}
 You chose:	თქვენ აირჩიეთ:
 You're all set	ყველაფერი მზადაა
+Your Android app is ready	თქვენი Android აპი მზადაა
 Your app is ready	თქვენი აპი მზადაა
 Your brains	თქვენი „ტვინები“
 Your fal.ai key	თქვენი fal.ai გასაღები
@@ -1488,6 +1503,8 @@ Updated to {version}.	განახლდა {version} ვერსიამ�
 Use Releases or your package manager to update this installation.	ამ ინსტალაციის გასაახლებლად გამოიყენეთ გამოშვებები ან პაკეტების მმართველი.
 You're up to date.	უახლეს ვერსიას იყენებთ.
 {version} is available.	ხელმისაწვდომია {version}.
+Set the default Android device	ნაგულისხმევი Android მოწყობილობის დაყენება
+iOS app archive	iOS აპის არქივი
 
 1 model found	ნაპოვნია 1 მოდელი
 Address	მისამართი

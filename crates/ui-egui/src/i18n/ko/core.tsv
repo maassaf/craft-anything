@@ -130,8 +130,10 @@ An app	앱
 An app or a file	앱 또는 파일
 Analyse a JavaScript app	JavaScript 앱 분석
 Analyse a page's JavaScript	페이지의 JavaScript 분석
+Android SDK on this computer	이 컴퓨터의 Android SDK
 Android app code (DEX)	Android 앱 코드 (DEX)
 Android app components	Android 앱 구성 요소
+Android app in several files	여러 파일로 된 Android 앱
 Android app package	Android 앱 패키지
 Android apps	Android 앱
 Android class	Android 클래스
@@ -145,6 +147,8 @@ Answered by {name}	답변: {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	답은 {brain}에서 옵니다. 만들려면 설정 → AI에서 코딩 에이전트를 설정해야 합니다.
 App	앱
 App details on device	기기의 앱 정보
+App frameworks	앱 프레임워크
+App state on device	기기에서의 앱 상태
 Apple apps	Apple 앱
 Apply model options	모델 옵션 적용
 Approve an agent action	에이전트 작업 승인
@@ -162,6 +166,7 @@ Ask before running anything	실행 전에 항상 묻기
 Ask each time	매번 묻기
 Ask first	먼저 묻기
 Ask for a change	변경 요청
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	변경을 요청하세요. 예: "더 큰 검색창" 또는 "설정 화면 추가"
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	변경 요청. 예: "버튼을 더 크게" 또는 "다크 모드 추가"
 Ask for a change, e.g. "make it faster" or "add a high-score table"	변경 요청. 예: "더 빠르게" 또는 "최고 점수 표 추가"
 Ask for a change, e.g. "make the header blue" or "add a contact form"	변경 요청. 예: "헤더를 파란색으로" 또는 "문의 양식 추가"
@@ -280,6 +285,7 @@ Compare two page captures	페이지 캡처 두 개 비교
 Compare two runs	실행 두 번 비교
 Compare two screenshots	스크린숏 두 장 비교
 Comparing and rebuilding	비교와 다시 만들기
+Compiled Android code (ODEX/VDEX)	컴파일된 Android 코드 (ODEX/VDEX)
 Compiled Python file	컴파일된 Python 파일
 Connect	연결
 Connect agent apps	에이전트 앱 연결
@@ -291,6 +297,7 @@ Context window	컨텍스트 창
 Continue	계속
 Contradicted	반박됨
 Control-flow graph: a map of every path a function can take, like a flowchart.	제어 흐름 그래프: 순서도처럼 함수가 지날 수 있는 모든 경로를 보여 주는 지도입니다.
+Controls on the screen	화면의 컨트롤
 Copies share the files it saves beside itself.	복사본들은 이 빌드가 옆에 저장하는 파일을 함께 씁니다.
 Copy a file off the phone	휴대폰에서 파일 가져오기
 Copy a file to the phone	휴대폰으로 파일 보내기
@@ -590,6 +597,9 @@ Jobs ({n})	작업 ({n})
 Just a question: nothing was changed. Answered by	질문에만 답했고 바뀐 것은 없습니다. 답변:
 Just ask	질문만 하기
 Just look inside	살펴보기만
+Record a walkthrough	둘러보기 기록
+Replay a walkthrough	둘러보기 다시 실행
+Tap, type and swipe	탭, 입력, 스와이프
 Work on my project	내 프로젝트 작업하기
 Work on a project you already have	이미 있는 프로젝트 작업하기
 Pick its folder, say what you want, then press Start.	폴더를 고르고 원하는 내용을 적은 뒤 시작을 누릅니다.
@@ -962,6 +972,7 @@ Run a scripted Electron session	스크립트로 Electron 세션 실행
 Run a scripted web session	스크립트로 웹 세션 실행
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	명령 팔레트(Ctrl/⌘ K)에서 도구를 실행하거나, 근거 패널에서 발견 하나를 고르세요.
 Run and watch a program	프로그램을 실행하며 지켜보기
+Run on Android	Android에서 실행
 Run to study	실행하며 분석
 Running	실행 중
 Running processes	실행 중인 프로세스
@@ -1055,6 +1066,7 @@ Start a GDB session	GDB 세션 시작
 Start a Rizin debug session	Rizin 디버그 세션 시작
 Start a rebuild	다시 만들기 시작
 Start a stand-in backend	대역 서버 시작
+Start a virtual device	가상 기기 시작
 Start an activity	액티비티 시작
 Start building	만들기 시작
 Start from them	이 파일에서 시작
@@ -1067,6 +1079,7 @@ Stop	중지
 Stop a pinned build	고정한 빌드 중지
 Stop a rebuild	다시 만들기 중지
 Stop a stand-in backend	대역 서버 중지
+Stop a virtual device	가상 기기 중지
 Stop generated assets	에셋 생성 중지
 Stop listing {folder}	{folder} 목록에서 빼기
 Stopped here	여기서 멈춤
@@ -1194,6 +1207,7 @@ Use {name}	{name} 사용
 Value flow	값 흐름
 About	정보
 Version	버전
+Virtual devices	가상 기기
 Waiting	대기 중
 Waiting for another build to finish: this one starts next.	다른 빌드가 끝나기를 기다리는 중입니다. 이 빌드가 다음 차례입니다.
 Waiting for other builds to finish: {n} in line.	다른 빌드가 끝나기를 기다리는 중입니다. {n}번째 차례입니다.
@@ -1247,7 +1261,7 @@ What's inside this archive?	이 압축 파일 안에는 무엇이 있나요?
 Whatever Settings → AI builds with.	설정 → AI에서 고른 빌더를 씁니다.
 When a folder you pick has files	고른 폴더에 파일이 있을 때
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	빌더가 결정해야 할 때, 나에게 보여 주고 기다릴지 아니면 스스로 정하고 알려 줄지 고릅니다. 프로젝트마다 입력란 아래에서 따로 정할 수 있습니다.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	앱이나 게임을 다시 만들 때 원본을 한 번 실행해 창을 캡처하고, 다시 만든 결과와 비교합니다. 그 프로그램을 실행합니다.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	앱이나 게임을 다시 만들 때 원본을 한 번 실행해 창을 캡처하고, 다시 만든 결과와 비교합니다. Android 앱은 연결된 기기나 에뮬레이터에 설치하고 화면을 탭하며 둘러봅니다. 그 프로그램을 실행합니다.
 Where am I	현재 위치
 Where is Ghidra installed?	Ghidra는 어디에 설치되어 있나요?
 Where is the program?	프로그램은 어디에 있나요?
@@ -1294,6 +1308,7 @@ Wrote {what} to {}	{what} 저장 위치: {}
 You answered: {a}	내 답: {a}
 You chose:	고른 항목:
 You're all set	준비를 마쳤습니다
+Your Android app is ready	Android 앱이 준비되었습니다
 Your app is ready	앱이 완성되었습니다
 Your brains	내 AI
 Your fal.ai key	내 fal.ai 키
@@ -1490,6 +1505,8 @@ Updated to {version}.	{version}(으)로 업데이트되었습니다.
 Use Releases or your package manager to update this installation.	릴리스 또는 패키지 관리자를 사용하여 이 설치를 업데이트하세요.
 You're up to date.	최신 버전입니다.
 {version} is available.	{version} 버전을 사용할 수 있습니다.
+Set the default Android device	기본 Android 기기 설정
+iOS app archive	iOS 앱 아카이브
 
 Custom endpoint	사용자 지정 엔드포인트
 Custom LLM endpoint	사용자 지정 LLM 엔드포인트

@@ -130,8 +130,10 @@ An app	应用
 An app or a file	应用或文件
 Analyse a JavaScript app	分析 JavaScript 应用
 Analyse a page's JavaScript	分析网页的 JavaScript
+Android SDK on this computer	这台电脑上的 Android SDK
 Android app code (DEX)	Android 应用代码 (DEX)
 Android app components	Android 应用组件
+Android app in several files	由多个文件组成的 Android 应用
 Android app package	Android 应用包
 Android apps	Android 应用
 Android class	Android 类
@@ -145,6 +147,8 @@ Answered by {name}	由 {name} 回答
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	由 {brain} 回答问题。要进行构建，请在设置 → AI 中配置编程智能体。
 App	应用
 App details on device	设备上的应用详情
+App frameworks	应用框架
+App state on device	设备上的应用状态
 Apple apps	Apple 应用
 Apply model options	应用模型选项
 Approve an agent action	批准智能体操作
@@ -162,6 +166,7 @@ Ask before running anything	运行前先询问
 Ask each time	每次询问
 Ask first	先询问我
 Ask for a change	提出修改
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	提出修改，例如“更大的搜索栏”或“添加设置页面”
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	提出修改，例如“把按钮变大”或“添加深色模式”
 Ask for a change, e.g. "make it faster" or "add a high-score table"	提出修改，例如“加快速度”或“添加最高分排行榜”
 Ask for a change, e.g. "make the header blue" or "add a contact form"	提出修改要求，例如“将页眉改成蓝色”或“添加联系表单”
@@ -280,6 +285,7 @@ Compare two page captures	比较两次网页采集
 Compare two runs	比较两次运行
 Compare two screenshots	比较两张截图
 Comparing and rebuilding	比较与重建
+Compiled Android code (ODEX/VDEX)	已编译的 Android 代码（ODEX/VDEX）
 Compiled Python file	编译后的 Python 文件
 Connect	连接
 Connect agent apps	连接智能体应用
@@ -291,6 +297,7 @@ Context window	上下文窗口
 Continue	继续
 Contradicted	存在矛盾
 Control-flow graph: a map of every path a function can take, like a flowchart.	控制流图：像流程图一样，展示函数可能执行的每一条路径。
+Controls on the screen	屏幕上的控件
 Copies share the files it saves beside itself.	各副本共享它在自身目录旁保存的文件。
 Copy a file off the phone	从手机复制文件
 Copy a file to the phone	将文件复制到手机
@@ -590,6 +597,9 @@ Jobs ({n})	任务（{n}）
 Just a question: nothing was changed. Answered by	仅回答问题，未作任何修改。回答者：
 Just ask	只提问
 Just look inside	只查看内部
+Record a walkthrough	录制操作流程
+Replay a walkthrough	重放操作流程
+Tap, type and swipe	点按、输入和滑动
 Work on my project	继续做自己的项目
 Work on a project you already have	继续做你已有的项目
 Pick its folder, say what you want, then press Start.	选择它的文件夹，描述你的需求，然后点击开始。
@@ -962,6 +972,7 @@ Run a scripted Electron session	运行 Electron 会话脚本
 Run a scripted web session	运行网页会话脚本
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	从命令面板 (Ctrl/⌘ K) 运行工具，或在“证据”面板中选择一项发现。
 Run and watch a program	运行并观察程序
+Run on Android	在 Android 上运行
 Run to study	运行以研究
 Running	运行中
 Running processes	运行中的进程
@@ -1055,6 +1066,7 @@ Start a GDB session	启动 GDB 会话
 Start a Rizin debug session	启动 Rizin 调试会话
 Start a rebuild	开始重建
 Start a stand-in backend	启动替代后端
+Start a virtual device	启动虚拟设备
 Start an activity	启动 Activity
 Start building	开始构建
 Start from them	以这些文件为起点
@@ -1067,6 +1079,7 @@ Stop	停止
 Stop a pinned build	停止固定的构建
 Stop a rebuild	停止重建
 Stop a stand-in backend	停止替代后端
+Stop a virtual device	停止虚拟设备
 Stop generated assets	停止生成素材
 Stop listing {folder}	不再列出 {folder}
 Stopped here	停在这里
@@ -1194,6 +1207,7 @@ Use {name}	使用 {name}
 Value flow	值流向
 About	关于
 Version	版本
+Virtual devices	虚拟设备
 Waiting	等待中
 Waiting for another build to finish: this one starts next.	等待另一个构建完成：接下来就会开始。
 Waiting for other builds to finish: {n} in line.	正在等待其他构建完成：队列中有 {n} 项。
@@ -1247,7 +1261,7 @@ What's inside this archive?	这个归档文件里有什么？
 Whatever Settings → AI builds with.	使用设置 → AI 中的构建助手。
 When a folder you pick has files	选择的文件夹已有文件时
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	构建助手需要做出选择时：展示问题并等待你回答，或自行决定并说明选择。每个项目都可在输入框下方单独设置。
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	重建应用或游戏时，先启动原作一次以截取其窗口，并与重建结果比较。这会运行该程序。
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	重建应用或游戏时，先启动原作一次以截取其窗口，并与重建结果比较；Android 应用会安装到已连接的设备或模拟器上，并逐一点按浏览其界面。这会运行该程序。
 Where am I	当前位置
 Where is Ghidra installed?	Ghidra 安装在哪里？
 Where is the program?	程序在哪里？
@@ -1294,6 +1308,7 @@ Wrote {what} to {}	已将{what}写入 {}
 You answered: {a}	你的回答：{a}
 You chose:	你的选择：
 You're all set	准备就绪
+Your Android app is ready	你的 Android 应用已就绪
 Your app is ready	你的应用已就绪
 Your brains	你的 AI 助手
 Your fal.ai key	你的 fal.ai 密钥
@@ -1490,6 +1505,8 @@ Updated to {version}.	已更新至 {version}。
 Use Releases or your package manager to update this installation.	请通过“发行版本”或软件包管理器更新此安装。
 You're up to date.	已是最新版本。
 {version} is available.	{version} 已可用。
+Set the default Android device	设置默认 Android 设备
+iOS app archive	iOS 应用归档
 
 Custom endpoint	自定义端点
 Custom LLM endpoint	自定义 LLM 端点

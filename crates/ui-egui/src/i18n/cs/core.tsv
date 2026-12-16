@@ -130,8 +130,10 @@ An app	Aplikace
 An app or a file	Aplikace nebo soubor
 Analyse a JavaScript app	Analyzovat aplikaci v jazyce JavaScript
 Analyse a page's JavaScript	Analyzovat JavaScript stránky
+Android SDK on this computer	Android SDK na tomto počítači
 Android app code (DEX)	Kód aplikace pro Android (DEX)
 Android app components	Komponenty aplikace pro Android
+Android app in several files	Aplikace Android v několika souborech
 Android app package	Balíček aplikace pro Android
 Android apps	Aplikace pro Android
 Android class	Androidová třída
@@ -145,6 +147,8 @@ Answered by {name}	Odpověď od {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	Na otázky odpovídá {brain}. Pro sestavení nastavte programovacího agenta v Nastavení → AI.
 App	Aplikace
 App details on device	Podrobnosti aplikace v zařízení
+App frameworks	Frameworky aplikace
+App state on device	Stav aplikace v zařízení
 Apple apps	Aplikace Apple
 Apply model options	Použít možnosti modelu
 Approve an agent action	Schválit akci agenta
@@ -162,6 +166,7 @@ Ask before running anything	Před každým spuštěním se zeptat
 Ask each time	Pokaždé se zeptat
 Ask first	Nejprve se zeptat
 Ask for a change	Požádat o změnu
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	Požádejte o změnu, např. „větší vyhledávací pole“ nebo „přidej obrazovku nastavení“
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	Požádejte o změnu, například „větší tlačítka“ nebo „přidat tmavý režim“
 Ask for a change, e.g. "make it faster" or "add a high-score table"	Požádejte o změnu, například „zrychlit“ nebo „přidat tabulku nejlepších skóre“
 Ask for a change, e.g. "make the header blue" or "add a contact form"	Požádejte o změnu, například „změnit záhlaví na modré“ nebo „přidat kontaktní formulář“
@@ -280,6 +285,7 @@ Compare two page captures	Porovnat dva záznamy stránky
 Compare two runs	Porovnat dva běhy
 Compare two screenshots	Porovnat dva snímky obrazovky
 Comparing and rebuilding	Porovnávání a rekonstrukce
+Compiled Android code (ODEX/VDEX)	Zkompilovaný kód Androidu (ODEX/VDEX)
 Compiled Python file	Zkompilovaný soubor jazyka Python
 Connect	Připojit
 Connect agent apps	Připojit aplikace agentů
@@ -291,6 +297,7 @@ Context window	Kontextové okno
 Continue	Pokračovat
 Contradicted	Vyvráceno
 Control-flow graph: a map of every path a function can take, like a flowchart.	Graf toku řízení: mapa všech cest, kterými může funkce projít, podobná vývojovému diagramu.
+Controls on the screen	Ovládací prvky na obrazovce
 Copies share the files it saves beside itself.	Kopie sdílejí soubory, které program ukládá vedle sebe.
 Copy a file off the phone	Zkopírovat soubor z telefonu
 Copy a file to the phone	Zkopírovat soubor do telefonu
@@ -590,6 +597,9 @@ Jobs ({n})	Úlohy ({n})
 Just a question: nothing was changed. Answered by	Pouze otázka: nic se nezměnilo. Odpověď od
 Just ask	Jen se zeptat
 Just look inside	Jen nahlédnout dovnitř
+Record a walkthrough	Nahrát průchod aplikací
+Replay a walkthrough	Přehrát průchod znovu
+Tap, type and swipe	Klepnout, psát a přejet
 Work on my project	Pracovat na svém projektu
 Work on a project you already have	Pracovat na projektu, který už máte
 Pick its folder, say what you want, then press Start.	Vyberte jeho složku, popište své přání a stiskněte Spustit.
@@ -962,6 +972,7 @@ Run a scripted Electron session	Spustit skriptovanou relaci Electron
 Run a scripted web session	Spustit skriptovanou webovou relaci
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	Spusťte nástroj z palety příkazů (Ctrl/⌘ K) nebo vyberte zjištění v panelu Důkazy.
 Run and watch a program	Spustit a pozorovat program
+Run on Android	Spustit v Androidu
 Run to study	Spouštět při průzkumu
 Running	Běží
 Running processes	Běžící procesy
@@ -1055,6 +1066,7 @@ Start a GDB session	Zahájit relaci GDB
 Start a Rizin debug session	Zahájit ladicí relaci Rizin
 Start a rebuild	Zahájit rekonstrukci
 Start a stand-in backend	Spustit náhradní backend
+Start a virtual device	Spustit virtuální zařízení
 Start an activity	Spustit aktivitu
 Start building	Zahájit sestavení
 Start from them	Vycházet z nich
@@ -1067,6 +1079,7 @@ Stop	Zastavit
 Stop a pinned build	Zastavit připnuté sestavení
 Stop a rebuild	Zastavit rekonstrukci
 Stop a stand-in backend	Zastavit náhradní backend
+Stop a virtual device	Zastavit virtuální zařízení
 Stop generated assets	Zakázat generované podklady
 Stop listing {folder}	Přestat zobrazovat {folder}
 Stopped here	Zastaveno zde
@@ -1194,6 +1207,7 @@ Use {name}	Použít {name}
 Value flow	Tok hodnot
 About	O aplikaci
 Version	Verze
+Virtual devices	Virtuální zařízení
 Waiting	Čeká
 Waiting for another build to finish: this one starts next.	Čeká na dokončení jiného sestavení: toto je další na řadě.
 Waiting for other builds to finish: {n} in line.	Čeká na dokončení jiných sestavení; pořadí ve frontě: {n}.
@@ -1247,7 +1261,7 @@ What's inside this archive?	Co je uvnitř tohoto archivu?
 Whatever Settings → AI builds with.	Ten, který je pro sestavování zvolen v Nastavení → AI.
 When a folder you pick has files	Když vybraná složka obsahuje soubory
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	Když se sestavovací agent potřebuje rozhodnout: zeptat se vás a počkat, nebo rozhodnout samostatně a sdělit svou volbu. Každý projekt to může nastavit zvlášť pod polem zadání.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	Při rekonstrukci aplikace nebo hry ji jednou spustí, pořídí snímek okna a porovná s ním rekonstrukci. Skutečně spustí daný program.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	Při rekonstrukci aplikace nebo hry ji jednou spustí, pořídí snímek okna a porovná s ním rekonstrukci; aplikaci pro Android nainstaluje do připojeného zařízení nebo emulátoru a projde její obrazovky klepáním. Skutečně spustí daný program.
 Where am I	Kde jsem
 Where is Ghidra installed?	Kde je nainstalována Ghidra?
 Where is the program?	Kde je program?
@@ -1294,6 +1308,7 @@ Wrote {what} to {}	Zapsáno {what} do {}
 You answered: {a}	Vaše odpověď: {a}
 You chose:	Vaše volba:
 You're all set	Vše je připraveno
+Your Android app is ready	Vaše aplikace pro Android je hotová
 Your app is ready	Vaše aplikace je hotová
 Your brains	Vaši AI asistenti
 Your fal.ai key	Váš klíč fal.ai
@@ -1490,6 +1505,8 @@ Updated to {version}.	Aktualizováno na {version}.
 Use Releases or your package manager to update this installation.	Aktualizujte tuto instalaci přes vydání nebo správce balíčků.
 You're up to date.	Máte nejnovější verzi.
 {version} is available.	Je dostupná verze {version}.
+Set the default Android device	Nastavit výchozí zařízení Android
+iOS app archive	Archiv aplikace pro iOS
 
 Custom endpoint	Vlastní koncový bod
 Custom LLM endpoint	Vlastní koncový bod LLM

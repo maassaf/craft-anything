@@ -2,12 +2,35 @@
 # Launch recipes match a project file and pass argv directly, never through a shell.
 # {file} is replaced with the matched file; wildcard launch matches must be unique.
 
+# A Flutter project builds an Android profile APK (build/app/outputs/flutter-apk/app-profile.apk):
+# compiled ahead of time like a release, signed with the debug key. A debug (JIT) build ignored
+# taps on an Android 17 emulator, so a check that taps it would judge the wrong thing.
+[[toolchain]]
+name = "Flutter"
+found_by = ["pubspec.yaml"]
+build = ["flutter", "build", "apk", "--profile"]
+test = ["flutter", "test"]
+windows_program = "flutter.bat"
+
 [[toolchain]]
 name = "Rust"
 found_by = ["Cargo.toml"]
 sources = ["src/*.rs"]
 build = ["cargo", "build", "--quiet"]
 test = ["cargo", "test", "--quiet"]
+
+# A React Native app builds its Android project with Gradle, not with its package.json (which has
+# no `build` script out of the box, and whose `react-native build-android` makes an app bundle
+# unless told otherwise). Before Node.js, which any package.json names. Its own Gradle wrapper
+# is in android/, and the project is told to Gradle with `-p android`.
+[[toolchain]]
+name = "React Native (Android)"
+found_by = ["android/settings.gradle", "android/settings.gradle.kts"]
+uses = ["react-native"]
+jdk = "gradle"
+build = ["gradle", "-p", "android", "-q", "assembleDebug"]
+test = ["gradle", "-p", "android", "-q", "testDebugUnitTest"]
+local_programs = ["android/gradlew", "android/gradlew.bat"]
 
 [[toolchain]]
 name = "Node.js"
@@ -66,6 +89,18 @@ build = ["mvn", "-q", "-B", "package", "-DskipTests"]
 test = ["mvn", "-q", "-B", "test"]
 local_programs = ["mvnw", "mvnw.cmd"]
 launch = [{ file = "target/*.jar", command = ["java", "-jar", "{file}"], runnable_jar = true }]
+
+# An Android app module (`app/src/main/AndroidManifest.xml`) builds a debug APK, which lands in
+# <module>/build/outputs/apk/debug/. Before plain Gradle, which would only `assemble` a jar. A
+# Kotlin Multiplatform app keeps its Android manifest in `src/androidMain/` (the older layouts in
+# `src/main/`).
+[[toolchain]]
+name = "Android (Gradle)"
+found_by = ["*/src/main/AndroidManifest.xml", "*/src/androidMain/AndroidManifest.xml"]
+jdk = "gradle"
+build = ["gradle", "-q", "assembleDebug"]
+test = ["gradle", "-q", "testDebugUnitTest"]
+local_programs = ["gradlew", "gradlew.bat"]
 
 [[toolchain]]
 name = "Gradle"

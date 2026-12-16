@@ -37,6 +37,23 @@ pub mod android_tools;
 pub mod java_tools;
 // A connected Android phone or emulator over adb, plus managed engine installs.
 pub mod adb_tools;
+// The Android SDK and its virtual devices, read from folders.
+pub mod android_bundle_tools;
+pub mod android_sdk_tools;
+// Xcode and iOS simulators on this computer.
+pub mod xcode_tools;
+// Android virtual devices: list, start and stop.
+pub mod emulator_tools;
+// This computer's default Android device, for Play and the Android checks.
+pub mod android_device_tools;
+// The controls on a device's screen.
+pub mod adb_ui_tools;
+// Taps, typed text, keys and swipes on a device's screen.
+pub mod adb_input_tools;
+// A recorded walk through an app: steps, with a picture and the controls after each.
+pub mod adb_walkthrough_tools;
+// An app's state on a device: activity on screen, back stack, permissions.
+pub mod adb_state_tools;
 // Frida instrumentation driven through the Frida CLI.
 pub mod frida_tools;
 // Target-free formats: Go, WebAssembly, EVM.
@@ -57,6 +74,7 @@ pub mod install_tools;
 // JavaScript, web, archive and app graph tools.
 pub mod application_tools;
 // Apple: Mach-O, code signing, plists, Swift, Interface Builder, asset catalogs, dyld.
+pub mod apple_ipa_tools;
 pub mod apple_tools;
 pub mod artifact_tools;
 pub mod js_tools;
@@ -149,9 +167,19 @@ pub fn all() -> Vec<crate::ToolSpec> {
     v.extend(native_workflows::specs());
     v.extend(native_formats::specs());
     v.extend(apple_tools::specs());
+    v.extend(apple_ipa_tools::specs());
     v.extend(android_tools::specs());
     v.extend(java_tools::specs());
     v.extend(adb_tools::specs());
+    v.extend(android_bundle_tools::specs());
+    v.extend(android_sdk_tools::specs());
+    v.extend(xcode_tools::specs());
+    v.extend(emulator_tools::specs());
+    v.extend(android_device_tools::specs());
+    v.extend(adb_ui_tools::specs());
+    v.extend(adb_input_tools::specs());
+    v.extend(adb_walkthrough_tools::specs());
+    v.extend(adb_state_tools::specs());
     v.extend(frida_tools::specs());
     v.extend(format_tools::specs());
     v.extend(database_tools::specs());

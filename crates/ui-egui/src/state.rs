@@ -424,6 +424,26 @@ pub enum Modal {
     PinRename(PathBuf, u32),
     /// Remove a pin? (Its copy can't be brought back.)
     PinDelete(PathBuf, u32),
+    /// More than one Android device is connected: pick which one to run on.
+    AndroidDevicePicker(AndroidDeviceChoice),
+}
+
+/// One connected Android device offered by [`Modal::AndroidDevicePicker`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidDeviceOption {
+    pub serial: String,
+    pub label: String,
+    /// What `adb_default_device_set` saves: the AVD name for an emulator, else the serial.
+    pub device: String,
+}
+
+/// State for [`Modal::AndroidDevicePicker`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidDeviceChoice {
+    pub project: PathBuf,
+    pub devices: Vec<AndroidDeviceOption>,
+    pub selected: usize,
+    pub remember: bool,
 }
 
 /// The command palette.

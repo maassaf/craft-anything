@@ -255,6 +255,11 @@ pub enum Done {
     },
     /// The game engines on this computer were listed.
     GameEngines(craft_anything_engines::game::Inventory),
+    /// Which Android SDK was found (or that none was), tagged with the settings generation it started under.
+    AndroidSdk {
+        generation: u64,
+        facts: engine_ui::AndroidSdkFacts,
+    },
     /// What engine made the game at `path`.
     GameFound {
         path: PathBuf,
@@ -680,6 +685,11 @@ pub struct CraftApp {
     pub kinds: craft_anything_ai::rebuild::KindRegistry,
     /// Game engines on this computer (`None` until the first look finishes).
     pub game_engines: Option<craft_anything_engines::game::Inventory>,
+    /// Which Android SDK is on this computer (`None` until the first look finishes), whether a
+    /// look is running, and the settings generation used to discard stale background results.
+    pub android_sdk: Option<engine_ui::AndroidSdkFacts>,
+    pub android_sdk_checking: bool,
+    pub android_sdk_generation: u64,
     /// Where Cargo builds, read from the session once, for finding the project's build by its
     /// files ([`project::Facts`]).
     pub cargo_env: craft_anything_engine::outputs::CargoEnv,
@@ -867,6 +877,9 @@ impl CraftApp {
             previews: Default::default(),
             kinds: craft_anything_ai::rebuild::KindRegistry::built_in(),
             game_engines: None,
+            android_sdk: None,
+            android_sdk_checking: false,
+            android_sdk_generation: 0,
             cargo_env,
             asset_keys: None,
             backend_keys: None,
@@ -1110,10 +1123,16 @@ impl CraftApp {
             if s.settings.engines.ghidra != self.settings.engines.ghidra {
                 self.ghidra.status = None;
             }
+            let android_tools_changed = s.settings.engines.tools != self.settings.engines.tools;
             // The `ai` table belongs to the ai crate (it edits it in the session); keep its copy.
             self.settings.ai = s.settings.ai.clone();
             s.settings = self.settings.clone();
             drop(s);
+            if android_tools_changed {
+                self.android_sdk_generation = self.android_sdk_generation.wrapping_add(1);
+                self.android_sdk = None;
+                self.android_sdk_checking = false;
+            }
             self.settings_dirty = false;
             self.view_dirty = true;
             if self.persist {
@@ -1389,10 +1408,48 @@ impl CraftApp {
                 self.preview.clone_from(&url);
                 self.open_url = url;
             }
+            ("project_play", Ok(v)) if v["on"].as_str() == Some("android") || v["serial"].as_str().is_some() => {
+                let device = match (v["avd"].as_str(), v["serial"].as_str()) {
+                    (Some(avd), Some(serial)) => format!("{avd} ({serial})"),
+                    (Some(avd), None) => avd.to_string(),
+                    (None, Some(serial)) => serial.to_string(),
+                    (None, None) => "Android".to_string(),
+                };
+                self.toast(i18n::trf("Running on {device}.", &[("device", &device)]), false);
+            }
             ("project_play", Ok(v)) if v["already_running"].as_bool() == Some(true) => self.toast(tr("It's already open."), false),
             ("project_play", Ok(v)) if !v["closed_at_once"].is_null() => self.toast(pins::quit_at_once(&v), true),
             ("project_play", Ok(_)) => self.toast(tr("Starting… it opens in its own window."), false),
+            ("project_play", Err(e)) if e.details.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str) == Some("device_choice_needed") => {
+                let project = params.get("project").and_then(Value::as_str).map(PathBuf::from).or_else(|| self.workspace.as_ref().map(|w| w.root.clone()));
+                let devices: Vec<state::AndroidDeviceOption> = e
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("devices"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| {
+                        let serial = c.get("serial")?.as_str()?.to_string();
+                        let avd = c.get("avd").and_then(Value::as_str).filter(|s| !s.is_empty());
+                        let model = c.get("model").and_then(Value::as_str).filter(|s| !s.is_empty());
+                        let device = avd.unwrap_or(&serial).to_string();
+                        let label = match (avd, model) {
+                            (Some(a), _) => format!("{a} ({serial})"),
+                            (None, Some(m)) => format!("{m} ({serial})"),
+                            (None, None) => serial.clone(),
+                        };
+                        Some(state::AndroidDeviceOption { serial, label, device })
+                    })
+                    .collect();
+                if let Some(project) = project.filter(|_| !devices.is_empty()) {
+                    self.state.modal = Some(state::Modal::AndroidDevicePicker(state::AndroidDeviceChoice { project, devices, selected: 0, remember: false }));
+                } else {
+                    self.toast(format!("{} {}", tr("Couldn't start it."), e.for_people()), true);
+                }
+            }
             ("project_play", Err(e)) => self.toast(format!("{} {}", tr("Couldn't start it."), e.for_people()), true),
+            ("adb_default_device_set", Ok(_)) => {}
             (
                 "project_assets_budget"
                 | "project_assets_allow"
@@ -2465,6 +2522,7 @@ impl CraftApp {
             Done::PicturesChecked { files, refused, target } => self.pictures_checked(files, refused, target),
             Done::Attached { root, text, attachments, files } => self.deliver(root, text, attachments, files),
             Done::GameEngines(inv) => self.engines_found(inv),
+            Done::AndroidSdk { generation, facts } => self.android_sdk_found(generation, facts),
             Done::GameFound { path, found } => {
                 // Only if that game is still the one picked.
                 if self.state.make.target == (craft_anything_engine::workspace::TargetRef::Local { path }) {

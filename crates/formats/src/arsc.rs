@@ -6,6 +6,22 @@ use crate::FormatError;
 
 pub use craft_android_res::arsc::{BagItem, Entry, Limits, Package, Table, TypeInfo};
 
+/// The qualifier for a screen density (`xhdpi`, `anydpi`, or `<n>dpi` for an unusual one).
+pub fn density_qualifier(d: u32) -> String {
+    match d {
+        120 => "ldpi".into(),
+        160 => "mdpi".into(),
+        213 => "tvdpi".into(),
+        240 => "hdpi".into(),
+        320 => "xhdpi".into(),
+        480 => "xxhdpi".into(),
+        640 => "xxxhdpi".into(),
+        0xfffe => "anydpi".into(),
+        0xffff => "nodpi".into(),
+        d => format!("{d}dpi"),
+    }
+}
+
 /// Decode a resource table within `limits`.
 pub fn parse(data: &[u8], limits: Limits) -> Result<Table, FormatError> {
     craft_android_res::arsc::parse(data, limits).map_err(FormatError::from)

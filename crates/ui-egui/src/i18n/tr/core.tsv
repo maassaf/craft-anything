@@ -130,8 +130,10 @@ An app	Bir uygulama
 An app or a file	Bir uygulama veya dosya
 Analyse a JavaScript app	Bir JavaScript uygulamasını çözümle
 Analyse a page's JavaScript	Bir sayfanın JavaScript'ini çözümle
+Android SDK on this computer	Bu bilgisayardaki Android SDK
 Android app code (DEX)	Android uygulama kodu (DEX)
 Android app components	Android uygulama bileşenleri
+Android app in several files	Birden çok dosyadan oluşan Android uygulaması
 Android app package	Android uygulama paketi
 Android apps	Android uygulamaları
 Android class	Android sınıfı
@@ -145,6 +147,8 @@ Answered by {name}	{name} yanıtladı
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	Yanıtlar {brain} kaynağından geliyor. Derlemek için Ayarlar → AI bölümünde bir kodlama ajanı kurun.
 App	Uygulama
 App details on device	Cihazdaki uygulama ayrıntıları
+App frameworks	Uygulama çatıları
+App state on device	Cihazdaki uygulama durumu
 Apple apps	Apple uygulamaları
 Apply model options	Model seçeneklerini uygula
 Approve an agent action	Bir ajan eylemini onayla
@@ -162,6 +166,7 @@ Ask before running anything	Bir şey çalıştırmadan önce sor
 Ask each time	Her seferinde sor
 Ask first	Önce sor
 Ask for a change	Bir değişiklik iste
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	Bir değişiklik isteyin, ör. "daha büyük bir arama çubuğu" veya "bir ayarlar ekranı ekle"
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	Bir değişiklik isteyin, ör. "daha büyük düğmeler" veya "koyu tema ekle"
 Ask for a change, e.g. "make it faster" or "add a high-score table"	Bir değişiklik isteyin, ör. "daha hızlı yap" veya "yüksek skor tablosu ekle"
 Ask for a change, e.g. "make the header blue" or "add a contact form"	Bir değişiklik isteyin, ör. "başlığı mavi yap" veya "iletişim formu ekle"
@@ -280,6 +285,7 @@ Compare two page captures	İki sayfa yakalamasını karşılaştır
 Compare two runs	İki çalıştırmayı karşılaştır
 Compare two screenshots	İki ekran görüntüsünü karşılaştır
 Comparing and rebuilding	Karşılaştırma ve yeniden derleme
+Compiled Android code (ODEX/VDEX)	Derlenmiş Android kodu (ODEX/VDEX)
 Compiled Python file	Derlenmiş Python dosyası
 Connect	Bağlan
 Connect agent apps	Ajan uygulamalarını bağla
@@ -291,6 +297,7 @@ Context window	Bağlam penceresi
 Continue	Devam et
 Contradicted	Çelişkili
 Control-flow graph: a map of every path a function can take, like a flowchart.	Denetim akışı grafiği: bir fonksiyonun alabileceği her yolun haritası, akış şeması gibi.
+Controls on the screen	Ekrandaki denetimler
 Copies share the files it saves beside itself.	Kopyalar, yanına kaydettiği dosyaları paylaşır.
 Copy a file off the phone	Telefondan bir dosya kopyala
 Copy a file to the phone	Telefona bir dosya kopyala
@@ -590,6 +597,9 @@ Jobs ({n})	İşler ({n})
 Just a question: nothing was changed. Answered by	Sadece soru: hiçbir şey değişmedi. Yanıtlayan
 Just ask	Sadece sor
 Just look inside	Sadece içine bak
+Record a walkthrough	Bir gezinti kaydet
+Replay a walkthrough	Bir gezintiyi yeniden oynat
+Tap, type and swipe	Dokun, yaz ve kaydır
 Work on my project	Projem üzerinde çalış
 Work on a project you already have	Zaten sahip olduğunuz bir proje üzerinde çalış
 Pick its folder, say what you want, then press Start.	Klasörünü seçin, isteğinizi yazın, sonra Başlat'a basın.
@@ -961,6 +971,7 @@ Run a scripted Electron session	Betikli bir Electron oturumu çalıştır
 Run a scripted web session	Betikli bir web oturumu çalıştır
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	Komut paletinden (Ctrl/⌘ K) bir araç çalıştırın ya da Kanıt panelinden bir bulgu seçin.
 Run and watch a program	Bir programı çalıştır ve izle
+Run on Android	Android'de çalıştır
 Run to study	İncelemek için çalıştır
 Running	Çalışıyor
 Running processes	Çalışan süreçler
@@ -1054,6 +1065,7 @@ Start a GDB session	Bir GDB oturumu başlat
 Start a Rizin debug session	Bir Rizin hata ayıklama oturumu başlat
 Start a rebuild	Yeniden derleme başlat
 Start a stand-in backend	Bir yedek arka uç başlat
+Start a virtual device	Sanal cihazı başlat
 Start an activity	Bir etkinlik başlat
 Start building	Derlemeye başla
 Start from them	Onlardan başla
@@ -1066,6 +1078,7 @@ Stop	Durdur
 Stop a pinned build	Sabitlenmiş bir derlemeyi durdur
 Stop a rebuild	Yeniden derlemeyi durdur
 Stop a stand-in backend	Yedek arka ucu durdur
+Stop a virtual device	Sanal cihazı durdur
 Stop generated assets	Üretilen varlıkları durdur
 Stop listing {folder}	{folder} listelemesini durdur
 Stopped here	Burada durdu
@@ -1193,6 +1206,7 @@ Use {name}	{name} kullan
 Value flow	Değer akışı
 About	Hakkında
 Version	Sürüm
+Virtual devices	Sanal cihazlar
 Waiting	Bekliyor
 Waiting for another build to finish: this one starts next.	Başka bir derlemenin bitmesini bekliyor: bu ondan sonra başlayacak.
 Waiting for other builds to finish: {n} in line.	Diğer derlemelerin bitmesini bekliyor: sırada {n} tane.
@@ -1246,7 +1260,7 @@ What's inside this archive?	Bu arşivin içinde ne var?
 Whatever Settings → AI builds with.	Ayarlar → AI neyle derliyorsa onunla.
 When a folder you pick has files	Seçtiğiniz klasörde dosyalar olduğunda
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	Oluşturucu bir seçim gerektirdiğinde: size gösterip beklesin mi, yoksa kendi karar verip neyi seçtiğini söylesin mi? Her proje kendi istem kutusunun altından seçim yapabilir.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	Bir uygulamayı veya oyunu yeniden derlerken, penceresini görüntülemek ve yeniden derlemeyi onunla karşılaştırmak için bir kez başlatın. O programı çalıştırır.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	Bir uygulamayı veya oyunu yeniden derlerken, penceresini görüntülemek ve yeniden derlemeyi onunla karşılaştırmak için bir kez başlatın; bir Android uygulaması bağlı bir cihaza veya emülatöre yüklenir ve ekranlarında dokunarak gezinilir. O programı çalıştırır.
 Where am I	Neredeyim
 Where is Ghidra installed?	Ghidra nereye kurulu?
 Where is the program?	Program nerede?
@@ -1293,6 +1307,7 @@ Wrote {what} to {}	{what}, {} konumuna yazıldı
 You answered: {a}	Yanıtladınız: {a}
 You chose:	Seçtiniz:
 You're all set	Her şey hazır
+Your Android app is ready	Android uygulamanız hazır
 Your app is ready	Uygulamanız hazır
 Your brains	Beyinleriniz
 Your fal.ai key	fal.ai anahtarınız
@@ -1488,6 +1503,8 @@ Updated to {version}.	{version} sürümüne güncellendi.
 Use Releases or your package manager to update this installation.	Bu kurulumu güncellemek için Sürümler’i veya paket yöneticinizi kullanın.
 You're up to date.	En güncel sürümdesiniz.
 {version} is available.	{version} sürümü kullanılabilir.
+Set the default Android device	Varsayılan Android cihazını ayarla
+iOS app archive	iOS uygulama arşivi
 
 1 model found	1 model bulundu
 Address	Adres

@@ -6,6 +6,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod ai_requests;
+pub mod android_device;
 pub mod clean_room;
 
 /// Tools an agent app may be told to approve on its own side (Codex's `approval_mode`), because
@@ -20,10 +21,12 @@ pub const ASSETS_SPENDING_TOOLS: [&str; 2] = ["assets_image_generate", "assets_m
 pub mod failure_log;
 pub mod feed;
 pub mod inbox;
+pub mod jdk;
 pub mod journal;
 pub mod mechanics;
 pub mod outputs;
 pub mod pins;
+pub mod play;
 pub mod plugins;
 pub mod project;
 pub mod questions;

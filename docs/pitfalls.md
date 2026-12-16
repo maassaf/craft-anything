@@ -1470,6 +1470,12 @@ is the problem, not the input. Every Python step names a script file.
 as a process id, so the script quit at once and both of its tests failed in CI. Try a `/bin/sh`
 script with `dash` (or `checkbashisms`) as well as bash, and keep to what both accept.
 
+**A device path rewritten by the shell.** A live check of the adb tools from Git Bash passed
+`--device-path /sdcard`; the shell turned it into `C:/Program Files/Git/sdcard` before the program
+saw it, and three tools looked broken ("not a valid device path"). When a live run from Git Bash
+passes a path meant for another system, set `MSYS_NO_PATHCONV=1`, and read a refusal's quoted
+value before blaming the tool.
+
 **A search that ran no search.** `timeout 40 find … 2>/dev/null` on a Mac: there's no `timeout` there,
 the error went to `/dev/null`, and the empty result read as "no such files on this computer". Don't
 hide a command's errors when an empty result means something; set the time limit on the tool call.
@@ -1498,11 +1504,28 @@ pane, nothing was flagged as a password, and a password box's text came back as 
 the client-side providers, never read a password field's title or value, treat an unrecognised edit
 box as one, and test against a real window with a secret in it.
 
+**A password mark that the person can take off.** Android's `uiautomator dump` holds a masked
+password field's real text, and once the person taps "Show password" the field says
+`password="false"`, so `adb_ui_show`, which dropped text only for marked fields, returned the
+password. Found by typing a test password into a real form. Never keep what a person typed
+into any editable field, whatever its marks say, and test a secret field shown and hidden.
+
 **A list of tool names that drifted.** The MCP server marked results as untrusted by a list of
 tool names; two of its names no longer existed, so nothing failed and the gap went unseen. Put
 such facts on the tool itself (`Effects::CARRIES_TARGET_CONTENT`), compare `Registry::canonical`
 ids (which cover old ids and `mcp__…__` names) instead of raw names, and keep tool ids that other
 code depends on in one constant next to the tool.
+
+**A debug build that ignores the taps a check sends.** A Flutter debug (JIT) APK drew its first
+screen on an Android 17 emulator but never answered `input tap`, while the same app built for
+release counted every tap; a walk recorded on it showed nothing happening. Checks that act on an
+app build it ahead of time (Flutter `--profile`), and a walk is looked at (the counter moved)
+before it is trusted as the original's.
+
+**A built-in table that empties itself on a typo.** A scripted edit put unescaped quotes in a
+`stacks.toml` string; the table is read with `unwrap_or_default()`, so every stack vanished with no
+error, and only unrelated tests (Godot no longer found) showed it. Edit a TOML string with the
+editor tool, and keep a test that parses each built-in table and fails on the parse error itself.
 
 **A new tool named the old way.** Two new tools got ids outside the scheme although new tools use
 `<area>_<object>_<action>` from the start, and had to be renamed. Read docs/tool-ids.md before

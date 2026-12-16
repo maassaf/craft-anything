@@ -130,8 +130,10 @@ An app	Un'app
 An app or a file	Un'app o un file
 Analyse a JavaScript app	Analizza un'app JavaScript
 Analyse a page's JavaScript	Analizza il JavaScript di una pagina
+Android SDK on this computer	SDK Android su questo computer
 Android app code (DEX)	Codice di un'app Android (DEX)
 Android app components	Componenti di un'app Android
+Android app in several files	App Android in più file
 Android app package	Pacchetto di un'app Android
 Android apps	App Android
 Android class	Classe Android
@@ -145,6 +147,8 @@ Answered by {name}	Risposta di {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	Le risposte arrivano da {brain}. Per costruire, prepara un agente di codice in Impostazioni → IA.
 App	App
 App details on device	Dettagli dell'app sul dispositivo
+App frameworks	Framework dell'app
+App state on device	Stato dell'app sul dispositivo
 Apple apps	App Apple
 Apply model options	Applica le opzioni del modello
 Approve an agent action	Approva un'azione dell'agente
@@ -162,6 +166,7 @@ Ask before running anything	Chiedi prima di eseguire qualsiasi cosa
 Ask each time	Chiedi ogni volta
 Ask first	Chiedi prima
 Ask for a change	Chiedi una modifica
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	Chiedi una modifica, ad es. "una barra di ricerca più grande" o "aggiungi una schermata delle impostazioni"
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	Chiedi una modifica, per esempio «pulsanti più grandi» o «aggiungi una modalità scura»
 Ask for a change, e.g. "make it faster" or "add a high-score table"	Chiedi una modifica, per esempio «fallo più veloce» o «aggiungi una classifica»
 Ask for a change, e.g. "make the header blue" or "add a contact form"	Chiedi una modifica, per esempio «fai l'intestazione blu» o «aggiungi un modulo di contatto»
@@ -280,6 +285,7 @@ Compare two page captures	Confronta due catture di pagina
 Compare two runs	Confronta due esecuzioni
 Compare two screenshots	Confronta due schermate
 Comparing and rebuilding	Confrontare e ricostruire
+Compiled Android code (ODEX/VDEX)	Codice Android compilato (ODEX/VDEX)
 Compiled Python file	File Python compilato
 Connect	Connetti
 Connect agent apps	Connetti le app degli agenti
@@ -291,6 +297,7 @@ Context window	Finestra di contesto
 Continue	Continua
 Contradicted	Contraddetto
 Control-flow graph: a map of every path a function can take, like a flowchart.	Grafo del flusso di controllo: una mappa di ogni percorso che una funzione può prendere, come un diagramma di flusso.
+Controls on the screen	Controlli sullo schermo
 Copies share the files it saves beside itself.	Le copie condividono i file che salva accanto a sé.
 Copy a file off the phone	Copia un file dal telefono
 Copy a file to the phone	Copia un file sul telefono
@@ -591,6 +598,9 @@ Jobs ({n})	Lavori ({n})
 Just a question: nothing was changed. Answered by	Solo una domanda: non è cambiato nulla. Risposta di
 Just ask	Chiedi e basta
 Just look inside	Guarda solo dentro
+Record a walkthrough	Registra un percorso
+Replay a walkthrough	Ripeti un percorso
+Tap, type and swipe	Tocca, scrivi e scorri
 Work on my project	Lavora sul mio progetto
 Work on a project you already have	Lavora su un progetto che hai già
 Pick its folder, say what you want, then press Start.	Scegli la sua cartella, di' cosa vuoi, poi premi Avvia.
@@ -963,6 +973,7 @@ Run a scripted Electron session	Esegui una sessione Electron con script
 Run a scripted web session	Esegui una sessione web con script
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	Esegui uno strumento dalla tavolozza dei comandi (Ctrl/⌘ K), oppure scegli un risultato nel pannello Prove.
 Run and watch a program	Esegui e osserva un programma
+Run on Android	Avvia su Android
 Run to study	Esegui per studiare
 Running	In esecuzione
 Running processes	Processi in esecuzione
@@ -1056,6 +1067,7 @@ Start a GDB session	Avvia una sessione GDB
 Start a Rizin debug session	Avvia una sessione di debug Rizin
 Start a rebuild	Avvia una ricostruzione
 Start a stand-in backend	Avvia un backend sostitutivo
+Start a virtual device	Avvia un dispositivo virtuale
 Start an activity	Avvia un'activity
 Start building	Inizia a costruire
 Start from them	Parti da questi
@@ -1068,6 +1080,7 @@ Stop	Ferma
 Stop a pinned build	Ferma una costruzione fissata
 Stop a rebuild	Ferma una ricostruzione
 Stop a stand-in backend	Ferma un backend sostitutivo
+Stop a virtual device	Arresta un dispositivo virtuale
 Stop generated assets	Ferma gli asset generati
 Stop listing {folder}	Smetti di elencare {folder}
 Stopped here	Fermato qui
@@ -1195,6 +1208,7 @@ Use {name}	Usa {name}
 Value flow	Flusso dei valori
 About	Informazioni
 Version	Versione
+Virtual devices	Dispositivi virtuali
 Waiting	In attesa
 Waiting for another build to finish: this one starts next.	In attesa che finisca un'altra costruzione: questa parte dopo.
 Waiting for other builds to finish: {n} in line.	In attesa che finiscano altre costruzioni: {n} in coda.
@@ -1248,7 +1262,7 @@ What's inside this archive?	Cosa c'è in questo archivio?
 Whatever Settings → AI builds with.	Quello con cui costruisce Impostazioni → IA.
 When a folder you pick has files	Quando una cartella che scegli contiene file
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	Quando il costruttore deve fare una scelta: mostrartela e aspettare, oppure lasciargliela fare e dirti cosa ha scelto. Ogni progetto può decidere da solo sotto la sua casella.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	Quando ricostruisci un'app o un gioco, avvialo una volta per fotografarne la finestra e confrontare la ricostruzione. Quel programma viene eseguito.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	Quando ricostruisci un'app o un gioco, avvialo una volta per fotografarne la finestra e confrontare la ricostruzione; un'app Android viene installata su un dispositivo o un emulatore collegato e le sue schermate vengono percorse con dei tocchi. Quel programma viene eseguito.
 Where am I	Dove sono
 Where is Ghidra installed?	Dov'è installato Ghidra?
 Where is the program?	Dov'è il programma?
@@ -1295,6 +1309,7 @@ Wrote {what} to {}	Scritto {what} in {}
 You answered: {a}	Hai risposto: {a}
 You chose:	Hai scelto:
 You're all set	Sei a posto
+Your Android app is ready	La tua app Android è pronta
 Your app is ready	La tua app è pronta
 Your brains	Le tue IA
 Your fal.ai key	La tua chiave fal.ai
@@ -1490,6 +1505,8 @@ Updated to {version}.	Aggiornato a {version}.
 Use Releases or your package manager to update this installation.	Usa Versioni o il gestore pacchetti per aggiornare questa installazione.
 You're up to date.	Hai la versione più recente.
 {version} is available.	{version} è disponibile.
+Set the default Android device	Imposta il dispositivo Android predefinito
+iOS app archive	Archivio di un'app iOS
 
 1 model found	1 modello trovato
 Address	Indirizzo

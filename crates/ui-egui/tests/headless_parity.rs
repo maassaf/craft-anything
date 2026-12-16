@@ -78,6 +78,7 @@ const ACTIONS: &[Action] = &[
     a("continue_build",      "carry on a build that stopped part-way",         Cli("rebuild <target> <request> --continue-in --resume")),
     a("open_preview",        "open the built website in the browser",          Tool(&["project_preview"])),
     a("play",                "play the built game or start the built app",     Tool(&["project_play"])),
+    a("play_on_android",     "install and start the built Android APK on a device", Tool(&["project_play", "adb_default_device_set"])),
     a("ask_about_build",     "a question about the build, answered without building", Tool(&["rebuild_question_ask"])),
     a("set_questions",       "ask me, or let the builder decide its questions", Tool(&["project_questions_set"])),
     a("set_approval",        "what one kind of builder action gets: allow, ask or refuse", Tool(&["project_approvals_set"])),
@@ -98,7 +99,8 @@ const ACTIONS: &[Action] = &[
 
     // ---- Engines, Deep mode and assets --------------------------------------------------------
     a("refresh_game_engines","which game engines are on this computer",        Tool(&["engines_list"])),
-    a("get_engine",          "download or install a game engine",              Tool(&["engines_install"])),
+    a("refresh_android_sdk", "which Android SDK is on this computer",          Tool(&["engines_android_sdk_check"])),
+    a("get_engine",         "download or install a game engine",              Tool(&["engines_install"])),
     a("get_ghidra",          "download Ghidra for Deep mode",                  Tool(&["engines_install"])),
     a("detect_game_engine",  "find the engine the original game was made with", Cli("rebuild <target> <request>")),
     a("set_deep",            "Clean room or Deep mode (Ghidra)",               Tool(&["settings_set"])),
@@ -216,7 +218,7 @@ const PLUMBING: &[(&str, &str)] = &[
     ("act", "runs a button's tool on a worker (play, preview, open folder)"),
     ("waiting_question", "finds the question an answer is for"),
     ("acted", "shows a button tool's result (toast, open the preview)"),
-    ("engines_found", "a job's result"), ("engine_got", "a job's result"), ("ghidra_got", "a job's result"),
+    ("engines_found", "a job's result"), ("android_sdk_found", "a job's result"), ("engine_got", "a job's result"), ("ghidra_got", "a job's result"),
     ("sign_in_saved", "a query; web_site_open with signed_in: true fails when none is saved"), ("ghidra_ready", "a query"), ("ghidra_found", "a query"), ("ghidra_missing", "a query"), ("ghidra_status_cached", "a query; the remembered status verdict the other ghidra queries read"),
     ("save_roles", "part of set_role: saves the queued role choices in order"),
     ("roles_saved_next", "part of a role save's result: sends the next choices and a waiting Start"),

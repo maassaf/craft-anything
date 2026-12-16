@@ -130,8 +130,10 @@ An app	Một ứng dụng
 An app or a file	Một ứng dụng hoặc một tệp
 Analyse a JavaScript app	Phân tích một ứng dụng JavaScript
 Analyse a page's JavaScript	Phân tích JavaScript của một trang
+Android SDK on this computer	Android SDK trên máy tính này
 Android app code (DEX)	Mã ứng dụng Android (DEX)
 Android app components	Thành phần của ứng dụng Android
+Android app in several files	Ứng dụng Android gồm nhiều tệp
 Android app package	Gói ứng dụng Android
 Android apps	Ứng dụng Android
 Android class	Lớp Android
@@ -145,6 +147,8 @@ Answered by {name}	Được trả lời bởi {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	Câu trả lời đến từ {brain}. Để xây dựng, hãy thiết lập một tác tử lập trình trong Cài đặt → AI.
 App	Ứng dụng
 App details on device	Chi tiết ứng dụng trên thiết bị
+App frameworks	Framework của ứng dụng
+App state on device	Trạng thái ứng dụng trên thiết bị
 Apple apps	Ứng dụng Apple
 Apply model options	Áp dụng tùy chọn mô hình
 Approve an agent action	Phê duyệt một hành động của tác tử
@@ -162,6 +166,7 @@ Ask before running anything	Hỏi trước khi chạy bất cứ thứ gì
 Ask each time	Hỏi mỗi lần
 Ask first	Hỏi trước
 Ask for a change	Yêu cầu một thay đổi
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	Yêu cầu thay đổi, ví dụ "thanh tìm kiếm lớn hơn" hoặc "thêm màn hình cài đặt"
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	Yêu cầu một thay đổi, ví dụ "nút lớn hơn" hoặc "thêm chế độ tối"
 Ask for a change, e.g. "make it faster" or "add a high-score table"	Yêu cầu một thay đổi, ví dụ "làm cho nhanh hơn" hoặc "thêm bảng điểm cao"
 Ask for a change, e.g. "make the header blue" or "add a contact form"	Yêu cầu một thay đổi, ví dụ "đổi phần đầu trang thành màu xanh" hoặc "thêm biểu mẫu liên hệ"
@@ -280,6 +285,7 @@ Compare two page captures	So sánh hai bản chụp trang
 Compare two runs	So sánh hai lần chạy
 Compare two screenshots	So sánh hai ảnh chụp màn hình
 Comparing and rebuilding	So sánh và dựng lại
+Compiled Android code (ODEX/VDEX)	Mã Android đã biên dịch (ODEX/VDEX)
 Compiled Python file	Tệp Python đã biên dịch
 Connect	Kết nối
 Connect agent apps	Kết nối các ứng dụng tác tử
@@ -291,6 +297,7 @@ Context window	Cửa sổ ngữ cảnh
 Continue	Tiếp tục
 Contradicted	Bị mâu thuẫn
 Control-flow graph: a map of every path a function can take, like a flowchart.	Đồ thị luồng điều khiển: bản đồ mọi đường đi mà một hàm có thể theo, giống như sơ đồ khối.
+Controls on the screen	Các điều khiển trên màn hình
 Copies share the files it saves beside itself.	Các bản sao dùng chung những tệp mà nó lưu bên cạnh.
 Copy a file off the phone	Sao chép một tệp từ điện thoại ra
 Copy a file to the phone	Sao chép một tệp vào điện thoại
@@ -590,6 +597,9 @@ Jobs ({n})	Tác vụ ({n})
 Just a question: nothing was changed. Answered by	Chỉ là một câu hỏi: không có gì bị thay đổi. Được trả lời bởi
 Just ask	Cứ hỏi
 Just look inside	Chỉ xem bên trong
+Record a walkthrough	Ghi lại một lượt đi qua
+Replay a walkthrough	Phát lại một lượt đi qua
+Tap, type and swipe	Chạm, nhập và vuốt
 Work on my project	Làm việc trên dự án của tôi
 Work on a project you already have	Làm việc trên một dự án bạn đã có
 Pick its folder, say what you want, then press Start.	Chọn thư mục của dự án, nói bạn muốn gì, rồi bấm Bắt đầu.
@@ -961,6 +971,7 @@ Run a scripted Electron session	Chạy một phiên Electron theo kịch bản
 Run a scripted web session	Chạy một phiên web theo kịch bản
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	Chạy một công cụ từ bảng lệnh (Ctrl/⌘ K), hoặc chọn một phát hiện trong bảng Bằng chứng.
 Run and watch a program	Chạy và quan sát một chương trình
+Run on Android	Chạy trên Android
 Run to study	Chạy để tìm hiểu
 Running	Đang chạy
 Running processes	Tiến trình đang chạy
@@ -1054,6 +1065,7 @@ Start a GDB session	Bắt đầu một phiên GDB
 Start a Rizin debug session	Bắt đầu một phiên gỡ lỗi Rizin
 Start a rebuild	Bắt đầu dựng lại
 Start a stand-in backend	Khởi động một backend thay thế
+Start a virtual device	Khởi động thiết bị ảo
 Start an activity	Bắt đầu một hoạt động
 Start building	Bắt đầu xây dựng
 Start from them	Bắt đầu từ đó
@@ -1066,6 +1078,7 @@ Stop	Dừng
 Stop a pinned build	Dừng một bản dựng đã ghim
 Stop a rebuild	Dừng việc dựng lại
 Stop a stand-in backend	Dừng một backend thay thế
+Stop a virtual device	Dừng thiết bị ảo
 Stop generated assets	Dừng các tài nguyên được tạo
 Stop listing {folder}	Ngừng liệt kê {folder}
 Stopped here	Đã dừng tại đây
@@ -1193,6 +1206,7 @@ Use {name}	Dùng {name}
 Value flow	Luồng giá trị
 About	Giới thiệu
 Version	Phiên bản
+Virtual devices	Thiết bị ảo
 Waiting	Đang chờ
 Waiting for another build to finish: this one starts next.	Đang chờ một bản dựng khác xong: bản này sẽ bắt đầu tiếp theo.
 Waiting for other builds to finish: {n} in line.	Đang chờ các bản dựng khác xong: còn {n} đang xếp hàng.
@@ -1246,7 +1260,7 @@ What's inside this archive?	Bên trong tệp nén này có gì?
 Whatever Settings → AI builds with.	Bất cứ thứ gì Cài đặt → AI dùng để xây dựng.
 When a folder you pick has files	Khi thư mục bạn chọn có sẵn tệp
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	Khi trình xây dựng cần một lựa chọn: hiện cho bạn và chờ, hoặc để nó tự quyết rồi cho bạn biết nó đã chọn gì. Mỗi dự án có thể tự chọn ngay dưới ô lời nhắc.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	Khi bạn dựng lại một ứng dụng hoặc trò chơi, hãy chạy bản gốc một lần để chụp cửa sổ của nó và so sánh với bản dựng lại. Việc này sẽ chạy chương trình đó.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	Khi bạn dựng lại một ứng dụng hoặc trò chơi, hãy chạy bản gốc một lần để chụp cửa sổ của nó và so sánh với bản dựng lại; ứng dụng Android được cài lên thiết bị hoặc trình giả lập đang kết nối và các màn hình của nó được chạm qua lần lượt. Việc này sẽ chạy chương trình đó.
 Where am I	Tôi đang ở đâu
 Where is Ghidra installed?	Ghidra được cài ở đâu?
 Where is the program?	Chương trình nằm ở đâu?
@@ -1293,6 +1307,7 @@ Wrote {what} to {}	Đã ghi {what} vào {}
 You answered: {a}	Bạn đã trả lời: {a}
 You chose:	Bạn đã chọn:
 You're all set	Mọi thứ đã sẵn sàng
+Your Android app is ready	Ứng dụng Android của bạn đã sẵn sàng
 Your app is ready	Ứng dụng của bạn đã sẵn sàng
 Your brains	Bộ não AI của bạn
 Your fal.ai key	Khóa fal.ai của bạn
@@ -1488,6 +1503,8 @@ Updated to {version}.	Đã cập nhật lên {version}.
 Use Releases or your package manager to update this installation.	Dùng Bản phát hành hoặc trình quản lý gói để cập nhật bản cài đặt này.
 You're up to date.	Bạn đang dùng phiên bản mới nhất.
 {version} is available.	Đã có phiên bản {version}.
+Set the default Android device	Đặt thiết bị Android mặc định
+iOS app archive	Tệp lưu trữ ứng dụng iOS
 
 1 model found	Tìm thấy 1 mô hình
 Address	Địa chỉ

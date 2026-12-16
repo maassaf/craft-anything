@@ -130,8 +130,10 @@ An app	แอป
 An app or a file	แอปหรือไฟล์
 Analyse a JavaScript app	วิเคราะห์แอป JavaScript
 Analyse a page's JavaScript	วิเคราะห์ JavaScript ของหน้าเว็บ
+Android SDK on this computer	Android SDK บนคอมพิวเตอร์เครื่องนี้
 Android app code (DEX)	โค้ดแอป Android (DEX)
 Android app components	องค์ประกอบแอป Android
+Android app in several files	แอป Android ที่แบ่งเป็นหลายไฟล์
 Android app package	แพ็กเกจแอป Android
 Android apps	แอป Android
 Android class	คลาส Android
@@ -145,6 +147,8 @@ Answered by {name}	ตอบโดย {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	คำตอบมาจาก {brain} หากต้องการสร้าง ให้ตั้งค่าเอเจนต์เขียนโค้ดในการตั้งค่า → AI
 App	แอป
 App details on device	รายละเอียดแอปบนอุปกรณ์
+App frameworks	เฟรมเวิร์กของแอป
+App state on device	สถานะแอปบนอุปกรณ์
 Apple apps	แอป Apple
 Apply model options	ใช้ตัวเลือกโมเดล
 Approve an agent action	อนุมัติการกระทำของเอเจนต์
@@ -162,6 +166,7 @@ Ask before running anything	ถามก่อนรันทุกอย่า�
 Ask each time	ถามทุกครั้ง
 Ask first	ถามก่อน
 Ask for a change	ขอแก้ไข
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	ขอการเปลี่ยนแปลง เช่น "แถบค้นหาที่ใหญ่ขึ้น" หรือ "เพิ่มหน้าการตั้งค่า"
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	ขอแก้ไข เช่น "ปุ่มใหญ่ขึ้น" หรือ "เพิ่มโหมดมืด"
 Ask for a change, e.g. "make it faster" or "add a high-score table"	ขอแก้ไข เช่น "ทำให้เร็วขึ้น" หรือ "เพิ่มตารางคะแนนสูงสุด"
 Ask for a change, e.g. "make the header blue" or "add a contact form"	ขอแก้ไข เช่น "ทำหัวเว็บเป็นสีฟ้า" หรือ "เพิ่มแบบฟอร์มติดต่อ"
@@ -280,6 +285,7 @@ Compare two page captures	เปรียบเทียบการเก็บ
 Compare two runs	เปรียบเทียบการรันสองครั้ง
 Compare two screenshots	เปรียบเทียบภาพหน้าจอสองภาพ
 Comparing and rebuilding	กำลังเปรียบเทียบและสร้างใหม่
+Compiled Android code (ODEX/VDEX)	โค้ด Android ที่คอมไพล์แล้ว (ODEX/VDEX)
 Compiled Python file	ไฟล์ Python ที่คอมไพล์แล้ว
 Connect	เชื่อมต่อ
 Connect agent apps	เชื่อมต่อแอปเอเจนต์
@@ -291,6 +297,7 @@ Context window	หน้าต่างบริบท
 Continue	ทำต่อ
 Contradicted	ขัดแย้ง
 Control-flow graph: a map of every path a function can take, like a flowchart.	กราฟการไหลของควบคุม: แผนที่ทุกเส้นทางที่ฟังก์ชันไปได้ เหมือนผังงาน
+Controls on the screen	ตัวควบคุมบนหน้าจอ
 Copies share the files it saves beside itself.	สำเนาใช้ไฟล์ที่มันบันทึกข้างตัวเองร่วมกัน
 Copy a file off the phone	คัดลอกไฟล์จากมือถือ
 Copy a file to the phone	คัดลอกไฟล์ไปยังมือถือ
@@ -590,6 +597,9 @@ Jobs ({n})	งาน ({n})
 Just a question: nothing was changed. Answered by	แค่คำถาม: ไม่มีอะไรเปลี่ยน ตอบโดย
 Just ask	แค่ถาม
 Just look inside	แค่ดูข้างใน
+Record a walkthrough	บันทึกการใช้งานทีละขั้น
+Replay a walkthrough	เล่นการเดินผ่านซ้ำ
+Tap, type and swipe	แตะ พิมพ์ และปัด
 Work on my project	ทำงานกับโปรเจกต์ของฉัน
 Work on a project you already have	ทำงานกับโปรเจกต์ที่มีอยู่แล้ว
 Pick its folder, say what you want, then press Start.	เลือกโฟลเดอร์ บอกสิ่งที่ต้องการ แล้วกดเริ่ม
@@ -961,6 +971,7 @@ Run a scripted Electron session	รันเซสชัน Electron ที่�
 Run a scripted web session	รันเซสชันเว็บที่เขียนสคริปต์
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	รันเครื่องมือจากพาเลตต์คำสั่ง (Ctrl/⌘ K) หรือเลือกสิ่งที่พบในแผงหลักฐาน
 Run and watch a program	รันและเฝ้าดูโปรแกรม
+Run on Android	เรียกใช้บน Android
 Run to study	รันเพื่อศึกษา
 Running	กำลังรัน
 Running processes	โปรเซสที่กำลังรัน
@@ -1054,6 +1065,7 @@ Start a GDB session	เริ่มเซสชัน GDB
 Start a Rizin debug session	เริ่มเซสชันดีบัก Rizin
 Start a rebuild	เริ่มสร้างใหม่
 Start a stand-in backend	เริ่มแบ็กเอนด์ทดแทน
+Start a virtual device	เริ่มอุปกรณ์เสมือน
 Start an activity	เริ่ม activity
 Start building	เริ่มสร้าง
 Start from them	เริ่มจากไฟล์เหล่านี้
@@ -1066,6 +1078,7 @@ Stop	หยุด
 Stop a pinned build	หยุดบิลด์ที่ปักหมุด
 Stop a rebuild	หยุดการสร้างใหม่
 Stop a stand-in backend	หยุดแบ็กเอนด์ทดแทน
+Stop a virtual device	หยุดอุปกรณ์เสมือน
 Stop generated assets	หยุดสร้างแอสเซ็ต
 Stop listing {folder}	หยุดแสดงรายการ {folder}
 Stopped here	หยุดตรงนี้
@@ -1193,6 +1206,7 @@ Use {name}	ใช้ {name}
 Value flow	การไหลของค่า
 About	เกี่ยวกับ
 Version	เวอร์ชัน
+Virtual devices	อุปกรณ์เสมือน
 Waiting	กำลังรอ
 Waiting for another build to finish: this one starts next.	รอบิลด์อื่นเสร็จ: บิลด์นี้จะเริ่มถัดไป
 Waiting for other builds to finish: {n} in line.	รอบิลด์อื่นเสร็จ: คิวที่ {n}
@@ -1246,7 +1260,7 @@ What's inside this archive?	มีอะไรในไฟล์เก็บน�
 Whatever Settings → AI builds with.	สิ่งที่การตั้งค่า → AI ใช้สร้าง
 When a folder you pick has files	เมื่อโฟลเดอร์ที่เลือกมีไฟล์
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	เมื่อตัวสร้างต้องตัดสินใจ: แสดงให้คุณและรอ หรือปล่อยให้ตัดสินใจแล้วบอก แต่ละโปรเจกต์เลือกเองได้ใต้กล่องพรอมป์
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	เมื่อสร้างแอปหรือเกมใหม่ เริ่มมันหนึ่งครั้งเพื่อจับภาพหน้าต่างและเทียบกับของใหม่ มันจะรันโปรแกรมนั้น
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	เมื่อสร้างแอปหรือเกมใหม่ เริ่มมันหนึ่งครั้งเพื่อจับภาพหน้าต่างและเทียบกับของใหม่ ส่วนแอป Android จะถูกติดตั้งบนอุปกรณ์หรืออีมูเลเตอร์ที่เชื่อมต่ออยู่ แล้วแตะไล่ดูหน้าจอต่าง ๆ มันจะรันโปรแกรมนั้น
 Where am I	ฉันอยู่ที่ไหน
 Where is Ghidra installed?	ติดตั้ง Ghidra ไว้ที่ไหน?
 Where is the program?	โปรแกรมอยู่ที่ไหน?
@@ -1293,6 +1307,7 @@ Wrote {what} to {}	เขียน {what} ลง {}
 You answered: {a}	คุณตอบ: {a}
 You chose:	คุณเลือก:
 You're all set	พร้อมแล้ว
+Your Android app is ready	แอป Android ของคุณพร้อมแล้ว
 Your app is ready	แอปของคุณพร้อมแล้ว
 Your brains	สมองของคุณ
 Your fal.ai key	คีย์ fal.ai ของคุณ
@@ -1488,6 +1503,8 @@ Updated to {version}.	อัปเดตเป็น {version} แล้ว
 Use Releases or your package manager to update this installation.	ใช้รุ่นที่เผยแพร่หรือตัวจัดการแพ็กเกจเพื่ออัปเดตการติดตั้งนี้
 You're up to date.	คุณใช้เวอร์ชันล่าสุดแล้ว
 {version} is available.	มี {version} พร้อมใช้งานแล้ว
+Set the default Android device	ตั้งอุปกรณ์ Android เริ่มต้น
+iOS app archive	ไฟล์เก็บแอป iOS
 
 1 model found	พบ 1 โมเดล
 Address	ที่อยู่

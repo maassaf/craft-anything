@@ -117,10 +117,10 @@ impl Adb {
         Ok(out.stdout_text().lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string())
     }
 
-    /// `adb devices -l`, parsed.
+    /// `adb devices -l`, parsed. Any non-zero exit is an error, even if stdout printed a header.
     pub fn devices(&self) -> Result<Vec<Device>, ToolError> {
         let out = self.run(["devices", "-l"])?;
-        if !out.success && out.stdout.is_empty() {
+        if !out.success {
             return Err(adb_failed("adb devices", &out));
         }
         Ok(parse_devices(&out.stdout_text()))

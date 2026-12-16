@@ -56,6 +56,7 @@ The project should be easy to fork and bend. New features land behind a seam, no
 | M3 Engine depth | More tools, and the known partial ones | open | 314 tools; the open lane |
 | M4 Release | Packaging and signing | maintainers | v0.3.0 released, signed, on every platform; a macOS CLI question remains |
 | M5 Works for real people | What people hit now that the project is public | maintainers | Comes first |
+| M6 Mobile apps | Phone apps get study → build → check → refine: Android first, then iOS | maintainers | Static Android reading, the adb tools and virtual-device start/stop exist; there is an `android` kind, Android stacks, an on-device install check and Play on a device (from the CLI; no button in the app yet); other stacks built for real and a physical phone are still open |
 
 ## Open work
 
@@ -89,6 +90,12 @@ Issues are ranked by people affected and how badly, after leaving out what's alr
 | 3 | R1.5 | — | Small leftovers |
 | Any | M3: R3.3, R3.9, R3.11 | — | Open lane |
 | Later | R4.1 macOS CLI | **decision** | Not before M5 |
+| Mobile 1 | R6.1 Android environment | — | Everything after it needs to know which SDK, build tools and emulators the computer has |
+| Mobile 1 | R6.2 Android packages beyond one APK | — | Static reading; independent of devices |
+| Mobile 2 | R6.3 Watching an Android app run | R6.1; R5.7's adb checks *(soft)* | The adb tools are its base: all have run on an emulator, none on a physical phone |
+| Mobile 3 | R6.4 Android apps as a kind to make | R6.1, R6.3 | A build is judged on a device, so it needs install, launch and a picture |
+| Mobile 4 | R6.5 Comparing an Android build with the original | R6.4 | Checks need a build to judge |
+| Mobile 5 | R6.6 iOS | R6.4 *(soft)* | Reuses the seams Android proves; its run-time half needs a Mac |
 
 ---
 
@@ -1326,7 +1333,9 @@ yet, and the quick start is how every new person begins.
       responsive (only a stand-in server so far)
 - [x] Vineflower: run it once on a real JAR (no Java on the machine it was written on)
       — claimed: hasnain607, branch docs/r5.7-vineflower-live-run
-- [ ] Verify the 23 unverified adb tools; record results in tool-status.md
+- [x] Verify the adb tools still unverified (`adb_app_install`, `adb_app_remove`,
+      `adb_bugreport_save`): they ran on an emulator on 2026-11-13 (R6.3)
+- [ ] Run the adb tools on a physical phone (all 23 have run on an emulator only; R6.3)
 - [ ] Android locales: try `only_locales` on a real APK (only the test fixture so far)
 - [ ] Ask LM Studio and a plain llama.cpp server for their context window (R5.4,
       `crate::window`): llama-swap (its list and its `/upstream/` route) and Ollama 0.40.15 were
@@ -4780,6 +4789,257 @@ Owner: maintainers · Status: todo
       the zip second). A stapled `.pkg` waits for the whole suite, in craft-common-actions
 - [ ] An "Install the command-line tool" action (CLI and app, a registered tool) that makes the
       link to the copy inside the app in a `bin` folder the person can write to
+
+---
+
+## M6 Mobile apps
+
+This fork's direction: the desktop app stays where the work happens, and phone apps become its
+main kind of target, Android first. What exists already is in STATUS.md and `docs/tools.md`
+(`android`, `adb`, `apple`, `frida` toolsets); every item below extends a seam that is there
+(`engines::table`, `ToolSpec`, `TargetKind`, `Check`, `stacks.toml`, `toolchains.toml`) rather than
+adding a parallel mobile layer. Device tools stay honest about what ran: anything not run on a real
+device or emulator is recorded as unverified in `tool-status.md`.
+
+### R6.1 Android environment
+Owner: open · Status: in progress
+- [x] `engines_android_sdk_check`: find the Android SDK (a given folder, the configured adb's own
+      SDK, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, the usual install folder) and report platform tools,
+      build tools, platforms, NDKs, command-line tools, emulator, system images and the virtual
+      devices with their screen, density, ABI and memory, read from folders only
+      — claimed: saxons-kicks, branch feature/r6.1-android-sdk-check
+- [x] `adb_emulators_list` and `adb_emulator_start`/`_stop`: start a virtual device through
+      `platform::process` (it hands off; see the pitfall on launchers), wait for `sys.boot_completed`
+      — claimed: saxons-kicks, branch feature/r6.1-emulator-tools
+- [x] Find the SDK's own `aapt2`, `apksigner`, `zipalign` and `bundletool` (an engine table entry
+      with a pin for bundletool), so later tools name one lookup
+      (`android_sdk::Sdk::build_tool`, the engine crate's `android_build_tools`, reported in
+      `engines_android_sdk_check`; `bundletool` 1.18.3 is a pinned `.jar` engine)
+- [ ] Run the bundletool pin through a real install on a machine with Java (`engines_install`) and
+      check `locate` finds `bundletool.jar`; only the pin's hash was verified
+- [x] Device profiles as a typed table (resolution, density, API level, ABI, memory) that a check
+      can ask an emulator for (`engines/src/device_profiles.toml`; `device_profiles::match_avd`,
+      `rank` and `pick` against the virtual devices `android_sdk` reads)
+- [ ] Show the device profiles and which virtual device fits each in `engines_android_sdk_check` (or
+      an `adb_emulators_list` field), and have the Android checks (R6.4/R6.5) ask for a profile by id
+- [ ] A way to create a virtual device for a profile that no existing one fits (needs `avdmanager`;
+      consent, no emulator start); more profiles (foldable, small tablet) once a check needs them
+- [x] Say in the Engines settings page which SDK was found (its folder or that none was, the
+      build-tools version, whether bundletool is here; looked up on a worker through
+      `engines_android_sdk_check`; tested with a fake SDK, not looked at in a real window)
+
+### R6.2 Android packages beyond one APK
+Owner: open · Status: in progress
+- [x] Open split APKs, `.apks`, `.xapk` and `.aab` as one app: base and splits named, the
+      manifest read from the base module (an AAB's is protobuf, not binary XML)
+      (`android_bundle_show`, `formats::aapt_proto`)
+- [x] Let the other `android_*` tools (classes, resources, components) read a split APK set's
+      base APK directly (found by its manifest, not its name)
+- [x] The same for a bundle's base module: its DEX files under `base/dex/`, its manifest and XML
+      read as protocol buffers
+- [x] A bundle's resource table (`resources.pb`) in `android_resources_read` (locales only, of the
+      configuration qualifiers; styles, arrays and plurals listed without their items)
+- [x] A bundle's other configuration qualifiers (density, night mode, screen size, SDK version…), the items of its styles, arrays and plurals, and its native libraries in
+      `android_package_show`
+- [ ] A bundle's attribute and styleable definitions are still listed without their items
+- [x] Run `android_resources_read` on a real `.aab` and compare it with the same app's APK
+      (2026-11-13, a Flutter release bundle and APK: the same qualifiers, style parents and item
+      names; a reference to a theme attribute was shown as a plain reference, fixed)
+- [ ] A bundle's arrays and plurals are checked against synthetic protocol buffers only (the
+      Flutter app has none): compare them on a real `.aab` that has some
+- [x] Check `android_bundle_show` on a real `.aab` (Flutter `build appbundle`, 2026-11-13: 3 ABIs, 8 assets, 3 components)
+- [ ] Check `android_bundle_show` on a real `.xapk`
+- [x] `android_package_show` on an `.aab` says "native code for no ABI" and 0 assets, while
+      `android_bundle_show` finds 3 ABIs and 8 assets in the same file, and it warns that signing
+      is not read although it reports a verified v1 signature; make the two agree
+- [x] `android_package_show`: add the compile SDK (`compileSdkVersion`); minimum and target SDK,
+      exported components and intent filters are already typed fields there
+- [x] ODEX/VDEX: say what they are and what can't be read from them (`android_odex_show`)
+- [x] ODEX/VDEX: read the OAT header's fields (instruction set, DEX file list) by version, and
+      an older VDEX layout (before 027) (`formats::art_files`: OAT 138, 170, 183, 195, 225, 230,
+      244, 259 and 275, DEX records for 195 and later; VDEX 019 and 021; `.art` named by version)
+- [ ] Check the OAT layouts other than 275 and the VDEX 019/021 layouts on real files (each was
+      written from the runtime's published sources for its release only), and add layouts for OAT
+      versions between those releases
+- [ ] `.art` image files: only their magic and version are read, not their header or objects
+- [x] Which framework an app is built with (Compose, Views, React Native, Flutter, MAUI, Kotlin
+      Multiplatform, a WebView shell), each with the evidence that says so and its confidence
+      (`android_frameworks_find`, signal table in `analysis::android_frameworks`)
+- [x] Check `android_frameworks_find` on a real Flutter app (two builds, 2026-11-13)
+- [ ] Check `android_frameworks_find` on real React Native, .NET, Unity and Capacitor
+      apps (only Google's own apps and a Flutter app so far); Kotlin Multiplatform has no marker of
+      its own and R8 strips Kotlin's, so both need another signal (code shapes, not names)
+
+### R6.3 Watching an Android app run
+Owner: open · Status: todo
+- [x] `adb_ui_show`: the screen's control tree (`uiautomator dump`), parsed and bounded; password
+      fields never read (see the pitfall on UI trees)
+- [x] Check `adb_ui_show` live on a screen with a real password field: Android's dump held the
+      masked password and, once shown, unmarked it, so no typed text is returned at all now
+- [x] `adb_input_send`: taps, text, keys and swipes as consented device changes
+- [ ] Type text beyond printable ASCII (accents, other scripts): `input text` can't, so it needs
+      another way in (a clipboard paste or an input method we control). Checked on Android 17: `input text` with
+      any non-ASCII character fails in the shell command (NullPointerException in
+      InputShellCommand.sendText) and `cmd clipboard` has no shell command, so it needs an input
+      method of ours installed with consent (built with the SDK's own tools)
+- [x] `adb_walkthrough_record`: a named sequence of steps with a picture and a control tree after
+      each, saved so a check can replay it
+- [x] `adb_walkthrough_replay`: run a saved walkthrough again (on the same app, a rebuild or
+      another device), asking for any text it kept out, and say per capture what changed; the
+      base for R6.5's screen check
+- [x] Compare a replay's pictures by eye (pixel difference with a tolerance), not only byte for
+      byte; status bars and clocks make every picture differ (status bar left out; a fling's end point still varies)
+- [ ] `adb_emulator_start` from a shell pipe (`cli … | tail`): the emulator inherits the CLI's
+      own output handle, so the pipe stays open and the command never returns although the CLI
+      exited; start it with only the handles it needs (Windows seen; Unix not checked). This is
+      the known gap #207 in `platform::process::Launch` (its ignored test
+      `launch_does_not_hold_callers_output_pipes`); a handle list needs a safe wrapper first
+- [x] App state: current activity, back stack, permissions granted (`adb_app_state_show`)
+- [x] Verify the unverified adb tools on the emulator (shared with R5.7): 20 ran on Android 17
+      (API 37, x86_64); see tool-status.md
+- [x] Verify the three that were left: `adb_app_install` and `adb_app_remove` (with an APK we built
+      ourselves, a Flutter app) and `adb_bugreport_save`; run on an emulator on 2026-11-13
+- [ ] Run the adb tools on a physical phone (every adb tool has run on an emulator only)
+- [x] `adb_emulator_start` with a saved quick-boot snapshot: the device stayed `offline` in adb for
+      the whole 600 s wait and the tool said it "had not appeared in adb" and "may still be
+      starting"; a cold boot of the same device took 26 s. Built: the wait tells never listed,
+      offline and booting apart (`boot_phase`), gives up on a device offline for 90 s, stops it
+      and starts once more with a cold boot (`cold_retry`), and otherwise fails naming the cold
+      boot as the remedy; `cold_boot` already existed. Decision logic is tested without a device;
+      not run live
+- [ ] Why a quick-boot snapshot leaves the emulator `offline` in adb was not investigated (the
+      cold-boot retry works around it); and the new wait has not run against a real stuck device
+
+### R6.4 Android apps as a kind to make
+Owner: maintainers · Status: in progress
+- [x] **decision** One `mobile` kind with a platform inside it, or `android` and `ios` kinds:
+      separate `android` and `ios` kinds (maintainer, 2026-11-10), so Android needn't wait for a Mac
+- [x] An Android `TargetKind`: recognised from an APK target or the request's words; brief sections
+      for what was studied; its checks (`android`: from a package target, an Android stack or the
+      words; checked by building for now)
+- [x] Stacks in `stacks.toml`: Kotlin + Jetpack Compose (default), Kotlin + Views, Flutter, React
+      Native, .NET MAUI, Kotlin Multiplatform; found in a person's own folder by their files
+      (Compose by its app module's manifest, Flutter by pubspec.yaml, React Native by its dependency;
+      Views, MAUI and Multiplatform only when asked for by name)
+- [x] An Android toolchain in `toolchains.toml` (before plain Gradle): `assembleDebug`, where the
+      APK lands
+- [x] Flutter builds with its own toolchain (`flutter build apk --profile`), React Native with
+      Gradle's `assembleDebug` in its `android/` folder (a "React Native (Android)" toolchain ahead
+      of Node.js, found by `android/settings.gradle` and a `react-native` dependency); .NET MAUI
+      with the .NET one (its `bin/Debug/<framework>/*-Signed.apk` is found as the debug APK)
+- [x] The Android and React Native toolchains start Gradle with `JAVA_HOME` set to a JDK in
+      `jdk.toml`'s range (17 to 25, 21 preferred): the environment's own when it fits, else one
+      found by searching install folders (Android Studio's bundled JDK among them); none is a
+      `ToolError` that names the versions. Kotlin Multiplatform's `src/androidMain/` manifest is
+      found too (found by fake JDK folders in tests; not run live)
+- [ ] Build each stack once for real through the build check (Flutter has, in a live run; the
+      others were built by hand with their toolchain's command on 2026-11-14, not through the
+      check, and the changes above came from that)
+- [ ] The Gradle check's first run downloads Gradle, the NDK and SDK pieces and fails on an
+      unaccepted SDK licence; say so in the note instead of the raw Gradle error
+- [ ] A React Native project's own tests (`npm test`, jest) aren't run: its toolchain's tests are
+      Gradle's unit tests
+- [ ] A debug React Native APK with `debuggableVariants = []` carries its JavaScript bundle
+      (the stack's instruction says so; not built here to confirm)
+- [ ] The plain "Gradle" toolchain (a JVM project) doesn't choose a JDK: its range depends on the
+      project's Gradle version
+- [x] Its launch recipe: install the built APK on the chosen device and start it (Play), which
+      needs a device choice a recipe of one command can't carry (`project_play` picks a player
+      from a registry, `play::Player`; the Android one installs the debug APK and starts it on the
+      device `android_device::choose` names: the one asked for, this computer's default
+      (`adb_default_device_set`, kept in `android-devices.json`), the only one online, or the first
+      virtual device, started with a window; `InstallCheck` and `ScreenCheck` use the same code
+      through a rule that never asks. Run on the emulator on 2026-11-13 from the CLI: none online,
+      one online, a device named, a default set and cleared)
+- [x] Play on Android in the desktop app: the "Run on Android" button calls `project_play` with
+      `on: "android"`, a picker for `device_choice_needed` with "use this one next time", and
+      toasts that name the device (English strings in `awaiting.txt` per AGENTS.md rule 16;
+      covered by smoke and headless parity tests)
+- [ ] Play on Android, still to run live: several devices online (`device_choice_needed`), an
+      emulator a check started without a window started again with one (same desktop session), an
+      install refused for another signature (`install_failure`), a phone, and a rebuild run whose
+      `InstallCheck` goes through Play
+- [x] `InstallCheck`: the built APK installs, starts and stays up; a crash in the log fails it with
+      the stack trace as the note (stays up = still on screen after 6 s, read with `adb_ui_show`; the
+      crash log is read only where Deep mode allows `adb_log_read`)
+- [x] `InstallCheck` starts this computer's first virtual device (no window) when no device is
+      connected, and leaves it running
+- [x] Run `InstallCheck` itself in a live rebuild run (2026-11-10: a Flutter counter app rebuilt by
+      Claude Code from its APK; built with `--profile`, installed, started and stayed on screen) Its steps were run by hand on a real Flutter debug APK on an Android 17 emulator:
+      installed, started, and still on screen 6 s later
+
+### R6.5 Comparing an Android build with the original
+Owner: open · Status: in progress
+- [x] A screen check: the same walkthrough on both apps, pictures compared, control trees compared
+      by role, text and bounds, each difference said as something to fix (`ScreenCheck`, with
+      `adb_walkthrough_replay` `other_app`: controls by kind and label, a screen's likeness is the
+      share of screens with the same controls; bounds are not compared yet)
+- [x] Record the original's walk during the study (today it must be put in
+      capture/android-walkthrough/ with adb_walkthrough_record), and compare bounds: with Run to
+      study on and a single APK target, the study installs it on the checks' device (a phone only
+      when it is the default or the only device), tells its package from the device's app list
+      (Clean room) or the manifest (Deep), walks its first screen with the planner
+      (`engines::android_walk`) through `adb_walkthrough_record` `append`, and keeps the walk as
+      `by: study` (a person's walk is never replaced). The replay compares where controls sit (edges
+      as shares of the screen, 4% tolerance; another screen shape isn't compared), and `ScreenCheck`
+      counts a screen alike only with the same controls in the same places
+- [x] Run the study walk live on the emulator: a Flutter counter APK on Android 17, Clean room with
+      no emulator running (started without a window, package told from the app lists, walk saved
+      with `by: study`), the app already installed (skipped, said), Run to study off (said, no
+      device call), Deep mode (package from the manifest); `append` and its refusals; the replay's
+      layout fields on the same app and on a recording with a button moved by hand. It found that
+      the walk ended after one tap when a tap changed focusable text (a counter): fixed, the fix
+      and run live again (one tap, no Back, the app still on screen, replay with no difference)
+- [ ] Still not run live for the study walk: a tap that opens another app (a share button), a
+      first screen that asks for text, a stop during the walk and the next study removing the
+      leftover folder, a person's own walk being kept, a built rebuild with a moved button, a replay
+      at another density, a study that ends by itself after starting the emulator
+- [ ] In Clean room the study installs the original before it can tell the app was already there
+      (Android 17 installs over it without being asked to replace); it then skips the walk, but the
+      person's installed copy was replaced by the same APK
+- [ ] The Deep study's feed says "Looking inside it (nothing is run)" before a walk that installs
+      and starts the original
+- [ ] A way to run only the study from the CLI: `rebuild` goes on to a build with any coding agent
+      it finds, so checking a study means stopping the run by hand
+- [x] Replay output: a control's name has two spaces when it has no id, and a picture's `identical`
+      sits beside the capture's `picture_identical` with the opposite value; adding to a walk in a
+      folder with none answers with the system's raw error (fixed: single space without id,
+      `picture_bytes_identical` for byte equality, `BadInput` when `walkthrough.json` is absent)
+- [ ] The study walk for split sets, `.xapk` and `.aab` targets (`adb_app_install` takes one APK)
+- [ ] Steps chosen by the studying AI through `adb_walkthrough_record` `append` (an extractor-style
+      turn with its own token budget), to reach screens deeper than one tap from the first
+- [ ] Save the screen size in a walk and scale taps per device, so a walk replays on a device of
+      another size (today the replay device must have the recording's shape)
+- [x] `pm clear` the rebuild's own package before each replay, so every replay starts from the same
+      state (`adb_app_clear_data`, called by `ScreenCheck`)
+- [x] Run `ScreenCheck` live on a rebuild and its original (the same run, continued with a 3-tap walk
+      recorded on the original: all 4 screens alike, 0 to 3)
+- [ ] The same check on more than one device profile
+- [ ] Network calls compared in a test environment the person owns (stand-in backend, R3.11)
+
+### R6.6 iOS
+Owner: maintainers · Status: in progress
+- [x] `.ipa` as one app: Info.plist, entitlements, provisioning profile, frameworks
+      (`apple_ipa_show`, `formats::ipa`, `analysis::ios_app` with an iOS framework-signal table;
+      tested on synthetic archives only)
+- [ ] Read a real `.ipa` with `apple_ipa_show` (App Store, ad hoc, enterprise and development
+      builds; a universal executable; a real profile's CMS envelope, which may use indefinite BER
+      lengths and then is read only through its XML markers)
+- [ ] Hand the main Mach-O inside an `.ipa` to the `apple` tools: they take a file on disk, and
+      reading one member of an archive in place needs a seam they all share (no extraction)
+- [ ] `.ipa` files over 256 MiB: read the listing and the few members needed from the file
+      (`formats::zip_file`-style) instead of loading the whole archive
+- [ ] Decode DER entitlements (`codesign` only counts their bytes) so a signature without the XML
+      form still gives its entitlements
+- [ ] An `ipa` target kind, so an opened `.ipa` is named as an iOS app rather than a ZIP:
+      `TargetKind` is a closed enum matched in many places, so this needs the target-kind seam
+      first
+- [x] `engines_xcode_check` (macOS): Xcode, simulators and runtimes; on Windows and Linux it says
+      plainly that building and running iOS apps needs a Mac (`engines::xcode`, `xcode_tools`;
+      tested with stand-in runner for macOS and live on Windows; macOS live run still owed)
+- [ ] Simulator tools through `xcrun simctl`: list, boot, install, launch, screenshot
+- [ ] Swift + SwiftUI stack, an Xcode toolchain entry, and the install and screen checks on a
+      simulator
 
 ---
 

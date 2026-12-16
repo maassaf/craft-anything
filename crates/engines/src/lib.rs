@@ -6,9 +6,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod adb;
+pub mod android_input;
+pub mod android_sdk;
+pub mod android_state;
+pub mod android_ui;
+pub mod android_walk;
 pub mod assets;
 pub mod cdp;
 pub mod cutter;
+pub mod device_profiles;
+pub mod emulator;
 pub mod frida;
 pub mod game;
 pub mod gdb;
@@ -24,6 +31,7 @@ pub mod table;
 pub mod version;
 #[cfg(feature = "wasm-plugins")]
 pub mod wasm_plugin;
+pub mod xcode;
 
 pub use table::{ArchiveFormat, ENGINES, ExternalEngine, Install, PackagePath, Pin, VersionedPath};
 pub use version::version_order;

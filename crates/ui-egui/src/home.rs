@@ -248,6 +248,36 @@ pub fn modals(app: &mut CraftApp, ctx: &egui::Context) {
                         Modal::Pin => crate::pins::pin_modal(app, ui, &mut close),
                         Modal::PinRename(root, id) => crate::pins::rename_modal(app, ui, root, *id, &mut close),
                         Modal::PinDelete(root, id) => crate::pins::delete_modal(app, ui, root, *id, &mut close),
+                        Modal::AndroidDevicePicker(choice) => {
+                            let mut choice = choice.clone();
+                            let mut run_on: Option<(std::path::PathBuf, String, String, bool)> = None;
+                            ui.label(theme::heading(tr("Choose an Android device"), theme::SECTION));
+                            ui.add_space(theme::space::XS);
+                            ui.label(RichText::new(tr("More than one phone or emulator is connected.")).size(theme::SMALL).color(t.text_dim));
+                            ui.add_space(theme::space::SM);
+                            for (i, dev) in choice.devices.iter().enumerate() {
+                                ui.radio_value(&mut choice.selected, i, &dev.label);
+                            }
+                            ui.add_space(theme::space::SM);
+                            ui.checkbox(&mut choice.remember, tr("Use this one next time"));
+                            ui.add_space(theme::space::MD);
+                            ui.horizontal(|ui| {
+                                if widgets::primary(ui, "Run on Android").clicked()
+                                    && let Some(dev) = choice.devices.get(choice.selected)
+                                {
+                                    run_on = Some((choice.project.clone(), dev.serial.clone(), dev.device.clone(), choice.remember));
+                                    close = true;
+                                }
+                                if widgets::secondary(ui, None, "Cancel").clicked() {
+                                    close = true;
+                                }
+                            });
+                            if let Some((project, serial, default_dev, remember)) = run_on {
+                                app.play_on_android(&project, Some(&serial), remember.then_some(default_dev.as_str()));
+                            } else if !close {
+                                app.state.modal = Some(Modal::AndroidDevicePicker(choice));
+                            }
+                        }
                         Modal::Requests => crate::requests_ui::list(app, ui, &mut close),
                         Modal::About => {
                             ui.label(theme::heading("Craft Anything", theme::SECTION));

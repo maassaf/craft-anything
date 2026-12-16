@@ -1001,7 +1001,7 @@ mod tests {
 
         // Production agent must still strictly reject an untrusted self-signed certificate.
         let untrusted = quick_agent(Duration::from_secs(5));
-        let err = get_json(&untrusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5)).unwrap_err();
+        let err = get_json(&untrusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5), None).unwrap_err();
         assert_eq!(err.code, ErrorCode::EngineMissing, "{err:?}");
 
         // A client configured with the self-signed root CA succeeds against the same server.
@@ -1010,7 +1010,7 @@ mod tests {
             .build();
         let trusted =
             ureq::Agent::config_builder().http_status_as_error(false).tls_config(trusted_tls).timeout_connect(Some(Duration::from_secs(5))).build().new_agent();
-        let ok = get_json(&trusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5)).unwrap();
+        let ok = get_json(&trusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5), None).unwrap();
         assert_eq!(ok["data"][0]["id"], "local-model");
         server.join().unwrap();
     }
@@ -1023,7 +1023,7 @@ mod tests {
 
         if let Ok(url) = std::env::var("CRAFT_ANYTHING_TEST_TLS_URL") {
             let agent = quick_agent(Duration::from_secs(5));
-            let ok = get_json(&agent, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5)).unwrap();
+            let ok = get_json(&agent, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5), None).unwrap();
             assert_eq!(ok["data"][0]["id"], "local-model");
             return;
         }

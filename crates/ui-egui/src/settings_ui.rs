@@ -563,6 +563,8 @@ fn engines(app: &mut CraftApp, ui: &mut Ui) {
     });
     ui.add_space(theme::space::MD);
     crate::engine_ui::settings_section(app, ui);
+    ui.add_space(theme::space::XS);
+    crate::engine_ui::android_sdk_status(app, ui);
     ui.add_space(theme::space::MD);
     widgets::caption(ui, "Your own tool installs (optional)");
     ui.label(RichText::new(tr("Leave a path empty to use the managed install. We never need environment variables.")).color(t.text_faint).size(theme::CAPTION));
@@ -1898,7 +1900,7 @@ fn safety(app: &mut CraftApp, ui: &mut Ui) {
     row(
         ui,
         "Study apps by running them",
-        "When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.",
+        "Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.",
         |ui| {
             if widgets::toggle(ui, &mut app.settings.runtime_study, "Run to study").changed() {
                 app.settings_changed();

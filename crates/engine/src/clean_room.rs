@@ -100,6 +100,8 @@ pub const TOOLS: &[&str] = &[
     "engines_app_open",
     "engines_analysis_stop",
     "engines_adb_check",
+    "engines_android_sdk_check",
+    "engines_xcode_check",
     "engines_apktool_check",
     "engines_jeb_check",
     "engines_tshark_check",
@@ -133,15 +135,24 @@ pub const TOOLS: &[&str] = &[
     "runtime_captures_compare",
     // A phone, its screen and its list of apps, without reading inside them.
     "adb_devices_find",
+    "adb_emulators_list",
+    "adb_emulator_start",
+    "adb_emulator_stop",
+    "adb_default_device_set",
     "adb_device_show",
     "adb_display_show",
     "adb_screenshot_take",
+    "adb_ui_show",
+    "adb_input_send",
+    "adb_walkthrough_record",
+    "adb_walkthrough_replay",
     "adb_apps_list",
     "adb_apps_find",
     "adb_app_install",
     "adb_app_remove",
     "adb_app_launch",
     "adb_app_force_stop",
+    "adb_app_clear_data",
 ];
 
 /// Whether `id` runs in Clean room.

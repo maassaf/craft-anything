@@ -67,7 +67,7 @@ pub mod tools;
 
 use brief::*;
 pub use kinds::{
-    AppKind, BriefCx, BuildCheck, Check, CheckCx, CheckStop, DetectCx, GameKind, KindRegistry, KindWords, MechanicsCheck, TargetKind, WebVisualCheck,
+    AppKind, BriefCx, BuildCheck, Check, CheckCx, CheckStop, DetectCx, GameKind, KindRegistry, KindWords, MechanicsCheck, StudyCx, TargetKind, WebVisualCheck,
     WebsiteKind,
 };
 pub use locate::game_folder;
@@ -919,9 +919,14 @@ impl Worker {
     }
 
     fn call(&self, tool: &str, params: Value) -> Result<ToolOutput, ToolError> {
+        self.call_with_cancel(tool, params, self.stop.clone())
+    }
+
+    pub(super) fn call_with_cancel(&self, tool: &str, params: Value, cancel: CancelToken) -> Result<ToolOutput, ToolError> {
         self.stop.check()?;
+        cancel.check()?;
         // The person started this run for this target, which is the consent for opening it.
-        let opts = CallOptions::new(Caller::Ui).with_consent(craft_anything_engine::Consent::Granted).with_cancel(self.stop.clone());
+        let opts = CallOptions::new(Caller::Ui).with_consent(craft_anything_engine::Consent::Granted).with_cancel(cancel);
         // Said as it happens, so a long step shows what it's doing and the feed counts it.
         let call_id = format!("run-{tool}");
         self.emit(RunEvent::Agent(AgentEvent::ToolStarted { call_id: call_id.clone(), tool: tool.to_string(), input: Value::Null }));

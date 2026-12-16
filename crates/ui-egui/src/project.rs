@@ -940,6 +940,21 @@ impl CraftApp {
         self.act("project_play", serde_json::json!({"project": ws.root}), tr("Start it"));
     }
 
+    /// Install and start the built Android debug APK on a device (`project_play` with `on: "android"`).
+    /// `device` is sent to `project_play` (the exact selected serial when picked from the modal);
+    /// when `remember_as` is `Some`, saves that identifier (AVD name for an emulator, else serial)
+    /// as this computer's default first.
+    pub fn play_on_android(&mut self, root: &Path, device: Option<&str>, remember_as: Option<&str>) {
+        if let Some(default_dev) = remember_as {
+            self.act("adb_default_device_set", serde_json::json!({"device": default_dev}), tr("Set the default Android device"));
+        }
+        let mut params = serde_json::json!({"project": root, "on": "android"});
+        if let (Some(dev), Some(obj)) = (device, params.as_object_mut()) {
+            obj.insert("device".into(), serde_json::json!(dev));
+        }
+        self.act("project_play", params, tr("Run on Android"));
+    }
+
     pub fn thumb_ready(&mut self, path: PathBuf, image: Option<egui::TextureHandle>) {
         self.thumbs.insert(path, image.map_or(Thumb::Missing, Thumb::Ready));
     }
@@ -1155,6 +1170,8 @@ pub struct Facts {
     pub site: bool,
     /// A built program to start.
     pub program: bool,
+    /// A built Android debug APK to install and run on a device.
+    pub android: bool,
     /// Pictures of the original to match.
     pub references: usize,
     /// Generated assets: how many, what they cost.
@@ -1171,6 +1188,7 @@ impl Facts {
             root: ws.root.clone(),
             site: rebuild::site_dir(&dir).is_some(),
             program: craft_anything_engine::outputs::launch_in(&dir, godot, cargo).is_some(),
+            android: craft_anything_engine::outputs::debug_apk(&dir).is_some(),
             references: ws.references().len(),
             // Summed from +0.0: an empty f64 `sum()` is -0.0, shown as "$-0.00".
             // A failed generation that may have been charged has a cost but no file.
@@ -1700,11 +1718,13 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     ui.add_space(theme::space::LG);
 }
 
-/// How to see what was made: open the built site, or start the built program.
+/// How to see what was made: open the built site, start the built program, or run the Android APK.
 enum Outcome {
     Site,
     /// A program to start (a Godot project opens in Godot).
     Program,
+    /// A debug APK to install and launch on an Android phone or emulator.
+    Android,
 }
 
 fn outcome(app: &CraftApp) -> Option<Outcome> {
@@ -1712,7 +1732,15 @@ fn outcome(app: &CraftApp) -> Option<Outcome> {
         return Some(Outcome::Site);
     }
     // Not mid-build: a running program locks its file, so the next build couldn't replace it.
-    (!app.running() && app.facts.program).then_some(Outcome::Program)
+    if !app.running() {
+        if app.facts.program {
+            return Some(Outcome::Program);
+        }
+        if app.facts.android {
+            return Some(Outcome::Android);
+        }
+    }
+    None
 }
 
 /// The words for what was made, from its kind, so a game never gets website examples.
@@ -1721,15 +1749,22 @@ fn outcome_words(kinds: &KindRegistry, ws: &Workspace) -> KindWords {
     kinds.detect(&m.request, &m.target, &m.stack).map_or_else(|| AppKind.words(), |k| k.words())
 }
 
-/// The button that shows the result ("Play the game"); a program starts only on this click.
+/// The button that shows the result ("Play the game", "Run on Android"); starts only on this click.
 fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::ControlSize, wide: bool) {
     let Some(o) = outcome(app) else { return };
-    let w = outcome_words(&app.kinds, ws);
-    let button = widgets::Button::new(widgets::ButtonKind::Primary, w.button).icon(Some(w.icon)).size(size);
+    let (label, icon) = match o {
+        Outcome::Android => ("Run on Android", "play"),
+        Outcome::Site | Outcome::Program => {
+            let w = outcome_words(&app.kinds, ws);
+            (w.button, w.icon)
+        }
+    };
+    let button = widgets::Button::new(widgets::ButtonKind::Primary, label).icon(Some(icon)).size(size);
     if ui.add(if wide { button.wide() } else { button }).clicked() {
         match o {
             Outcome::Site => app.open_preview(&ui.ctx().clone()),
             Outcome::Program => app.play(ws),
+            Outcome::Android => app.play_on_android(&ws.root, None, None),
         }
     }
 }

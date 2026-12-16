@@ -46,8 +46,20 @@ pub fn bounded(v: &Value) -> Value {
 }
 
 /// Field names whose values are secrets and never written to the journal.
-const SECRET_FIELDS: &[&str] =
-    &["api_key", "apikey", "secret", "password", "passphrase", "token", "access_token", "refresh_token", "authorization", "private_key", "hidden_values"];
+const SECRET_FIELDS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "secret",
+    "secrets",
+    "password",
+    "passphrase",
+    "token",
+    "access_token",
+    "refresh_token",
+    "authorization",
+    "private_key",
+    "hidden_values",
+];
 
 /// A field name that names a credential: `api_key`, header forms such as `X-Api-Key`,
 /// `X-Auth-Token` and `Private-Token`, and env-style names such as `OPENROUTER_API_KEY`.
@@ -60,17 +72,42 @@ fn is_secret_field(name: &str) -> bool {
 }
 
 /// `v` with the value of every secret-named field (at any depth) replaced by `"(redacted)"`.
+/// Also redacts the `text` field of typed-input step objects (`{"action": "text", "text": ...}`)
+/// so secrets typed into device or walkthrough tools never land in the journal.
 pub fn redacted(v: &Value) -> Value {
     match v {
-        Value::Object(m) => Value::Object(m.iter().map(|(k, val)| (k.clone(), if is_secret_field(k) { json!("(redacted)") } else { redacted(val) })).collect()),
+        Value::Object(m) => {
+            let is_text_step = m.get("action").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case("text"));
+            Value::Object(
+                m.iter()
+                    .map(|(k, val)| {
+                        let hide = is_secret_field(k) || (is_text_step && k.eq_ignore_ascii_case("text"));
+                        (k.clone(), if hide { json!("(redacted)") } else { redacted(val) })
+                    })
+                    .collect(),
+            )
+        }
         Value::Array(a) => Value::Array(a.iter().map(redacted).collect()),
         other => other.clone(),
     }
 }
 
 /// Names whose value is a secret when they end a `name=value` or `name: value`.
-const SECRET_NAMES: &[&str] =
-    &["token", "secret", "password", "passwd", "passphrase", "apikey", "api_key", "api-key", "credential", "credentials", "authorization", "private_key"];
+const SECRET_NAMES: &[&str] = &[
+    "token",
+    "secret",
+    "secrets",
+    "password",
+    "passwd",
+    "passphrase",
+    "apikey",
+    "api_key",
+    "api-key",
+    "credential",
+    "credentials",
+    "authorization",
+    "private_key",
+];
 
 fn is_secret_name(name: &str) -> bool {
     let name = name.trim_start_matches('-').trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase();
@@ -308,6 +345,22 @@ mod tests {
         let env = bounded(&json!({"env": {"OPENROUTER_API_KEY": "k", "MAX_TOKENS": "100"}}));
         assert_eq!(env["env"]["OPENROUTER_API_KEY"], "(redacted)");
         assert_eq!(env["env"]["MAX_TOKENS"], "100", "a count is not a credential");
+        let walk = bounded(&json!({
+            "serial": "emulator-5554",
+            "secrets": ["hunter2", "pin-9999"],
+            "steps": [
+                {"action": "tap", "x": 10, "y": 20},
+                {"action": "text", "text": "my-secret-pass", "secret": true},
+                {"action": "text", "text": "maybe-a-password"}
+            ]
+        }));
+        assert_eq!(walk["secrets"], "(redacted)");
+        assert_eq!(walk["steps"][1]["text"], "(redacted)");
+        assert_eq!(walk["steps"][2]["text"], "(redacted)");
+        assert_eq!(walk["steps"][0]["x"], 10);
+        assert!(!walk.to_string().contains("hunter2"));
+        assert!(!walk.to_string().contains("my-secret-pass"));
+        assert!(!walk.to_string().contains("maybe-a-password"));
     }
 
     use super::*;

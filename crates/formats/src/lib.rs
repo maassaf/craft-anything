@@ -3,9 +3,11 @@
 //! The one exception to bytes in memory is [`zip_file`], which reads an entry from a seekable file.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod aapt_proto;
 pub mod ai_model;
 pub mod apk_sign;
 pub mod arsc;
+pub mod art_files;
 pub mod asar;
 pub mod authenticode;
 pub mod axml;
@@ -32,6 +34,7 @@ pub mod godot_pck;
 pub mod har;
 pub mod hints;
 pub mod il2cpp;
+pub mod ipa;
 pub mod java_class;
 pub mod java_ops;
 pub mod jsonc;

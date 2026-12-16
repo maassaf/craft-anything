@@ -130,8 +130,10 @@ An app	Rakendus
 An app or a file	Rakendus või fail
 Analyse a JavaScript app	Analüüsi JavaScripti rakendust
 Analyse a page's JavaScript	Analüüsi lehe JavaScripti
+Android SDK on this computer	Android SDK selles arvutis
 Android app code (DEX)	Androidi rakenduse kood (DEX)
 Android app components	Androidi rakenduse komponendid
+Android app in several files	Androidi rakendus mitmes failis
 Android app package	Androidi rakendusepakett
 Android apps	Androidi rakendused
 Android class	Androidi klass
@@ -145,6 +147,8 @@ Answered by {name}	Vastas {name}
 Answers come from {brain}. To build, set up a coding agent in Settings → AI.	Vastused tulevad allikast {brain}. Ehitamiseks seadista programmeerimisagent jaotises Seaded → AI.
 App	Rakendus
 App details on device	Rakenduse üksikasjad seadmes
+App frameworks	Rakenduse raamistikud
+App state on device	Rakenduse olek seadmes
 Apple apps	Apple'i rakendused
 Apply model options	Rakenda mudeli valikud
 Approve an agent action	Kinnita agenti tegevus
@@ -162,6 +166,7 @@ Ask before running anything	Küsi enne iga käivitamist
 Ask each time	Küsi iga kord
 Ask first	Küsi enne
 Ask for a change	Palu muudatust
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	Palu muudatust, nt „suurem otsinguriba“ või „lisa seadete ekraan“
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	Palu muudatust, nt „suuremad nupud“ või „lisa tume režiim“
 Ask for a change, e.g. "make it faster" or "add a high-score table"	Palu muudatust, nt „tee kiiremaks“ või „lisa edetabel“
 Ask for a change, e.g. "make the header blue" or "add a contact form"	Palu muudatust, nt „tee päis siniseks“ või „lisa kontaktvorm“
@@ -280,6 +285,7 @@ Compare two page captures	Võrdle kahte lehe salvestist
 Compare two runs	Võrdle kahte käivitust
 Compare two screenshots	Võrdle kahte ekraanipilti
 Comparing and rebuilding	Võrdlemine ja taasehitamine
+Compiled Android code (ODEX/VDEX)	Kompileeritud Androidi kood (ODEX/VDEX)
 Compiled Python file	Kompileeritud Pythoni fail
 Connect	Ühenda
 Connect agent apps	Ühenda agendirakendused
@@ -291,6 +297,7 @@ Context window	Kontekstiaken
 Continue	Jätka
 Contradicted	Vastuolus
 Control-flow graph: a map of every path a function can take, like a flowchart.	Juhtimisvoogude graaf: kaart kõigist teedest, mida funktsioon võib võtta, nagu vooskeem.
+Controls on the screen	Ekraanil olevad juhtelemendid
 Copies share the files it saves beside itself.	Koopiad jagavad faile, mille see enda kõrvale salvestab.
 Copy a file off the phone	Kopeeri fail telefonist
 Copy a file to the phone	Kopeeri fail telefoni
@@ -590,6 +597,9 @@ Jobs ({n})	Tööd ({n})
 Just a question: nothing was changed. Answered by	Ainult küsimus: midagi ei muudetud. Vastas
 Just ask	Küsi lihtsalt
 Just look inside	Vaata lihtsalt sisse
+Record a walkthrough	Salvesta läbikäik
+Replay a walkthrough	Esita läbikäik uuesti
+Tap, type and swipe	Puuduta, kirjuta ja libista
 Work on my project	Tööta minu projekti kallal
 Work on a project you already have	Tööta projektiga, mis sul juba on
 Pick its folder, say what you want, then press Start.	Vali selle kaust, ütle, mida soovid, ja vajuta Start.
@@ -961,6 +971,7 @@ Run a scripted Electron session	Käivita skriptitud Electroni seanss
 Run a scripted web session	Käivita skriptitud veebiseanss
 Run a tool from the command palette (Ctrl/⌘ K), or pick a finding in the Evidence panel.	Käivita tööriist käsupaletist (Ctrl/⌘ K) või vali leid tõendite paneelil.
 Run and watch a program	Käivita ja jälgi programmi
+Run on Android	Käivita Androidis
 Run to study	Käivita uurimiseks
 Running	Töötab
 Running processes	Töötavad protsessid
@@ -1054,6 +1065,7 @@ Start a GDB session	Alusta GDB seanssi
 Start a Rizin debug session	Alusta Rizini silumisseanssi
 Start a rebuild	Alusta taasehitust
 Start a stand-in backend	Käivita asendustaustarakendus
+Start a virtual device	Käivita virtuaalseade
 Start an activity	Käivita tegevus
 Start building	Alusta ehitamist
 Start from them	Alusta nendega
@@ -1066,6 +1078,7 @@ Stop	Peata
 Stop a pinned build	Peata kinnitatud ehitus
 Stop a rebuild	Peata taasehitus
 Stop a stand-in backend	Peata asendustaustarakendus
+Stop a virtual device	Peata virtuaalseade
 Stop generated assets	Peata genereeritud varad
 Stop listing {folder}	Lõpeta {folder} loetlemine
 Stopped here	Peatus siin
@@ -1193,6 +1206,7 @@ Use {name}	Kasuta {name}
 Value flow	Väärtuste voog
 About	Teave
 Version	Versioon
+Virtual devices	Virtuaalseadmed
 Waiting	Ootab
 Waiting for another build to finish: this one starts next.	Ootab teise ehituse lõppu: see algab järgmisena.
 Waiting for other builds to finish: {n} in line.	Ootab teiste ehituste lõppu: {n} järjekorras.
@@ -1246,7 +1260,7 @@ What's inside this archive?	Mis selle arhiivi sees on?
 Whatever Settings → AI builds with.	Millega iganes Seaded → AI ehitab.
 When a folder you pick has files	Kui valitud kaustas on faile
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	Kui ehitaja vajab otsust: näita seda sulle ja oota või lase tal otsustada ja öelda, mida valis. Iga projekt saab selle valida oma viiba kasti all.
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	Kui ehitad rakenduse või mängu uuesti, käivita see üks kord, et teha selle aknast pilt ja võrrelda taasehitust sellega. See käivitab selle programmi.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	Kui ehitad rakenduse või mängu uuesti, käivita see üks kord, et teha selle aknast pilt ja võrrelda taasehitust sellega; Androidi rakendus paigaldatakse ühendatud seadmesse või emulaatorisse ja selle ekraanid läbitakse puudutustega. See käivitab selle programmi.
 Where am I	Kus ma olen
 Where is Ghidra installed?	Kuhu on Ghidra paigaldatud?
 Where is the program?	Kus on programm?
@@ -1293,6 +1307,7 @@ Wrote {what} to {}	Kirjutasin {what} asukohta {}
 You answered: {a}	Vastasid: {a}
 You chose:	Valisid:
 You're all set	Kõik on valmis
+Your Android app is ready	Sinu Androidi rakendus on valmis
 Your app is ready	Sinu rakendus on valmis
 Your brains	Sinu ajud
 Your fal.ai key	Sinu fal.ai võti
@@ -1488,6 +1503,8 @@ Updated to {version}.	Uuendatud versioonile {version}.
 Use Releases or your package manager to update this installation.	Selle paigalduse uuendamiseks kasuta Väljalaskeid või paketihaldurit.
 You're up to date.	Sul on uusim versioon.
 {version} is available.	Saadaval on {version}.
+Set the default Android device	Määra vaikimisi Androidi seade
+iOS app archive	iOS-i rakenduse arhiiv
 
 1 model found	Leiti 1 mudel
 Address	Aadress

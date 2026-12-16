@@ -78,7 +78,13 @@ fn run_tool(
     let Some((program, args)) = tool.command(app, command) else {
         return Err(ToolError::invalid(format!("{} has no such command.", tool.name)));
     };
-    run_in(app, &program, &args, minutes, stop, env)
+    let tool_env = tool.environment_for(app)?;
+    let mut combined: Vec<(&str, &OsStr)> = Vec::with_capacity(env.len() + tool_env.len());
+    combined.extend_from_slice(env);
+    for (k, v) in &tool_env {
+        combined.push((k.as_str(), OsStr::new(v)));
+    }
+    run_in(app, &program, &args, minutes, stop, &combined)
 }
 
 /// What a Unity without a licence prints, and what to tell the person.
@@ -449,6 +455,73 @@ func TestAnswer(t *testing.T) {
         std::fs::write(d.path().join("package.json"), r#"{"scripts":{"test":"npm test --workspaces"}}"#).unwrap();
         assert_eq!(printing(node, "npm error Missing script: \"test\""), OwnTestsOutcome::Failed, "one package of several, maybe beside a real failure");
         assert_eq!(printing(node, "npm error Missing script: \"verify\""), OwnTestsOutcome::Failed, "a script its tests call is a failure");
+    }
+
+    /// What the build check starts for a folder shaped like each Android stack: the toolchain and
+    /// its build command, with nothing built (fixtures only).
+    #[test]
+    fn each_android_stack_is_built_with_its_own_toolchain() {
+        let manifest = "<manifest/>";
+        let rn = r#"{"dependencies":{"react":"19","react-native":"0.88.1"}}"#;
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a [&'a str], Option<&'a str>);
+        let cases: &[Case] = &[
+            ("Compose", &[("build.gradle.kts", ""), ("app/src/main/AndroidManifest.xml", manifest)], "Android (Gradle)", &["-q", "assembleDebug"], None),
+            ("Views", &[("settings.gradle.kts", ""), ("mobile/src/main/AndroidManifest.xml", manifest)], "Android (Gradle)", &["-q", "assembleDebug"], None),
+            (
+                "React Native",
+                &[("package.json", rn), ("android/settings.gradle", ""), ("android/app/src/main/AndroidManifest.xml", manifest)],
+                "React Native (Android)",
+                &["-p", "android", "-q", "assembleDebug"],
+                Some("android"),
+            ),
+            ("MAUI", &[("Notes.csproj", "")], ".NET", &["build", "--nologo", "-v", "q"], None),
+            (
+                "KMP composeApp",
+                &[("settings.gradle.kts", ""), ("composeApp/src/androidMain/AndroidManifest.xml", manifest)],
+                "Android (Gradle)",
+                &["-q", "assembleDebug"],
+                None,
+            ),
+            (
+                "KMP androidApp",
+                &[("settings.gradle.kts", ""), ("androidApp/src/main/AndroidManifest.xml", manifest)],
+                "Android (Gradle)",
+                &["-q", "assembleDebug"],
+                None,
+            ),
+            // A web app with an android/ folder of its own is not React Native.
+            (
+                "Web",
+                &[("package.json", r#"{"dependencies":{"vite":"7"}}"#), ("android/settings.gradle", "")],
+                "Node.js",
+                &["run", "build", "--if-present"],
+                None,
+            ),
+        ];
+        for (label, files, toolchain, args, wrapper_in) in cases {
+            let d = tempfile::tempdir().unwrap();
+            for (name, text) in *files {
+                let path = d.path().join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            // The project's own wrapper, where its Gradle project is.
+            if let Some(folder) = wrapper_in {
+                std::fs::write(d.path().join(folder).join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" }), "").unwrap();
+            }
+            let tool = stacks::toolchain_in(d.path()).expect(label);
+            assert_eq!(tool.name, *toolchain, "{label}");
+            let (program, got) = tool.command(d.path(), &tool.build).unwrap();
+            let want: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            assert!(got.ends_with(&want), "{label}: {got:?}");
+            if let Some(folder) = wrapper_in {
+                assert_eq!(program, std::path::absolute(d.path().join(folder).join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" })).unwrap(), "{label}");
+            }
+            // Only a plain package.json project is built by `npm run build`.
+            assert_eq!(d.path().join("package.json").is_file() && tool.name == "Node.js", *label == "Web", "{label}");
+            let gradle = tool.jdk.is_some();
+            assert_eq!(gradle, toolchain.contains("Gradle") || toolchain.contains("React Native"), "{label}: a Gradle build picks its JDK");
+        }
     }
 
     #[test]

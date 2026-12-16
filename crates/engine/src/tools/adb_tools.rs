@@ -49,12 +49,12 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "adb_devices_find",
             "Connected devices",
-            "List phones and emulators attached to adb (`adb devices -l`): serial, connection state (device, unauthorized, offline…), product, model and transport id.",
+            "List phones and emulators attached to adb (`adb devices -l`): serial, connection state (device, unauthorized, offline…), product, model and transport id, and this computer's default device (adb_default_device_set) with whether it is online. With `for_check`, also `check_pick`: the device the builder's checks use by their rule (the default, else the first emulator, else the first online; none online names the virtual device to start), so a check never stops to ask.",
             "See which Android phones or emulators are plugged in.",
             Adb,
             read,
             eng,
-            schema_of::<Empty>,
+            schema_of::<DevicesParams>,
             adb_devices_find,
         ),
         spec(
@@ -299,6 +299,17 @@ pub fn specs() -> Vec<ToolSpec> {
             schema_of::<PackageParams>,
             adb_app_force_stop,
         ),
+        spec(
+            "adb_app_clear_data",
+            "Clear an app's data",
+            "Clear a package's saved data with `pm clear` (which also stops it). Discards app data and changes the device.",
+            "Reset an app on the phone by erasing its saved data.",
+            Adb,
+            device_write | Effects::MAY_DISCARD_DATA,
+            eng,
+            schema_of::<PackageParams>,
+            adb_app_clear_data,
+        ),
     ]
 }
 
@@ -308,6 +319,14 @@ pub fn specs() -> Vec<ToolSpec> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DevicesParams {
+    /// Also say which device the builder's checks would use (`check_pick`).
+    #[serde(default)]
+    for_check: bool,
+}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -520,7 +539,7 @@ struct ActivityParams {
 // Shared plumbing
 
 /// Build an adb handle for the active settings, wiring cancellation and progress-friendly deadlines.
-fn adb_for(ctx: &Ctx<'_>) -> Result<Adb, ToolError> {
+pub(crate) fn adb_for(ctx: &Ctx<'_>) -> Result<Adb, ToolError> {
     let path = super::external_disasm_tools::locate_as(ctx, "adb", ErrorCode::EngineMissing)?;
     Ok(Adb::new(path).cancel(cancel_of(ctx)))
 }
@@ -545,13 +564,13 @@ fn device_subject(serial: &str) -> Subject {
 }
 
 /// Start a device evidence record on the authority of the external service (the device).
-fn dev_ev(ctx: &Ctx<'_>, op: &str, serial: &str, params: Value) -> EvidenceBuilder {
+pub(super) fn dev_ev(ctx: &Ctx<'_>, op: &str, serial: &str, params: Value) -> EvidenceBuilder {
     EvidenceBuilder::new(op, device_subject(serial), device_env(ctx)).params(params).authority(Authority::OutsideService).confidence(Confidence::Observed)
 }
 
 /// Confirm the serial names a device that is present and online; otherwise a clear, never-hanging
 /// error.
-fn ensure_online(adb: &Adb, serial: &str) -> Result<Device, ToolError> {
+pub(super) fn ensure_online(adb: &Adb, serial: &str) -> Result<Device, ToolError> {
     let devices = adb.devices()?;
     match devices.iter().find(|d| d.serial == serial) {
         Some(d) if d.is_online() => Ok(d.clone()),
@@ -596,7 +615,7 @@ fn tail_text(s: &str) -> String {
 }
 
 /// The validated serial from params.
-fn serial_of(s: &str) -> Result<&str, ToolError> {
+pub(super) fn serial_of(s: &str) -> Result<&str, ToolError> {
     adb::validate_serial(s)
 }
 
@@ -666,18 +685,42 @@ fn engines_adb_check(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     done(e)
 }
 
+/// The device the builder's checks use, by their rule ([`crate::android_device::choose_for_check`]).
+fn check_pick(ctx: &Ctx<'_>, default: Option<&crate::android_device::DeviceRef>) -> Result<Value, ToolError> {
+    use crate::android_device::{Choice, choose_for_check};
+    let seen = super::emulator_tools::seen_now(ctx)?;
+    let chosen = choose_for_check(&seen, default);
+    Ok(match chosen.choice {
+        Choice::Use { serial, avd, how } => json!({"serial": serial, "avd": avd, "how": how, "default_missing": chosen.default_missing}),
+        Choice::Start { avd, how } => json!({"start": avd, "how": how, "default_missing": chosen.default_missing}),
+        // A check's rule always settles several; kept for completeness.
+        Choice::Choose { candidates } => json!({"choose": candidates, "default_missing": chosen.default_missing}),
+        Choice::None { why } => json!({"none": why, "message": why.error().message, "default_missing": chosen.default_missing}),
+    })
+}
+
 fn adb_devices_find(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
-    let _: Empty = parse_params(params)?;
+    let p: DevicesParams = parse_params(params)?;
     let adb = adb_for(ctx)?;
     let devices = adb.devices()?;
     let online = devices.iter().filter(|d| d.is_online()).count();
+    // This computer's default device (adb_default_device_set), and whether it is online: by its
+    // serial, or, for an emulator kept by name, by the virtual device a running emulator says it
+    // runs (asked only then, since each emulator's console is one more question).
+    let default = crate::android_device::load(&crate::android_device::path_in(&ctx.session.config_dir())).file.default;
+    let default_online = default.as_ref().is_some_and(|d| {
+        devices.iter().any(|x| x.is_online() && x.serial == d.text())
+            || (matches!(d, crate::android_device::DeviceRef::Avd(_))
+                && super::emulator_tools::seen_now(ctx).is_ok_and(|seen| crate::android_device::default_online(&seen, d)))
+    });
+    let pick = if p.for_check { Some(check_pick(ctx, default.as_ref())?) } else { None };
     let summary = format!("{} device(s) attached, {online} online.", devices.len());
     let locations: Vec<Location> = devices.iter().map(|d| Location::new("device", &d.serial).with_label(d.state.clone())).collect();
     let e = EvidenceBuilder::new("adb_devices_find", Subject { kind: "engine".into(), sha256: None, name: Some("adb".into()) }, device_env(ctx))
-        .params(json!({}))
+        .params(json!({"for_check": p.for_check}))
         .authority(Authority::OutsideService)
         .confidence(Confidence::Observed)
-        .result(json!({"devices": devices, "count": devices.len(), "online": online}))
+        .result(json!({"devices": devices, "count": devices.len(), "online": online, "default": default, "default_online": default_online, "check_pick": pick}))
         .summary(summary)
         .locations(locations)
         .coverage(Coverage::complete(devices.len() as u64))
@@ -1025,6 +1068,23 @@ fn adb_file_download(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     done(e)
 }
 
+/// A PNG of the device's screen (`exec-out screencap -p`), verified by bounded PNG decoding so a
+/// truncated or garbled capture is never saved as a valid screenshot.
+pub(super) fn screencap(adb: &Adb, serial: &str) -> Result<Vec<u8>, ToolError> {
+    let out = adb.exec_out(serial, "screencap -p")?;
+    if !out.success && out.stdout.is_empty() {
+        return Err(exec_error("screencap", &out));
+    }
+    if let Err(err) = super::web_common::validate_png(&out.stdout) {
+        if err.code == ErrorCode::OverLimit {
+            return Err(err);
+        }
+        return Err(ToolError::new(ErrorCode::GarbledOutput, "The screenshot did not come back as a valid PNG.")
+            .with_remediation("Some devices block screen capture; try again or capture it on the device."));
+    }
+    Ok(out.stdout)
+}
+
 fn adb_screenshot_take(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: OutputDirParams = parse_params(params)?;
     let serial = serial_of(&p.serial)?;
@@ -1032,19 +1092,12 @@ fn adb_screenshot_take(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, T
     let made = UnlessWritten::new(&outdir);
     let adb = adb_for(ctx)?.timeout(Duration::from_secs(60));
     ensure_online(&adb, serial)?;
-    let out = adb.exec_out(serial, "screencap -p")?;
-    if !out.success && out.stdout.is_empty() {
-        return Err(exec_error("screencap", &out));
-    }
-    if out.stdout.len() < 8 || out.stdout.get(1..4) != Some(b"PNG") {
-        return Err(ToolError::new(ErrorCode::GarbledOutput, "The screenshot did not come back as a PNG.")
-            .with_remediation("Some devices block screen capture; try again or capture it on the device."));
-    }
+    let png = screencap(&adb, serial)?;
     let file = outdir.join("screen.png");
-    write_atomic(&file, &out.stdout)?;
+    write_atomic(&file, &png)?;
     let e = dev_ev(ctx, "adb_screenshot_take", serial, json!({"serial": serial, "output_directory": outdir.to_string_lossy()}))
-        .result(json!({"file": file, "bytes": out.stdout.len()}))
-        .summary(format!("Saved a {}-byte screenshot to {}.", out.stdout.len(), file.display()))
+        .result(json!({"file": file, "bytes": png.len()}))
+        .summary(format!("Saved a {}-byte screenshot to {}.", png.len(), file.display()))
         .authority(Authority::OutsideService)
         .location(Location::new("path", file.to_string_lossy()))
         .coverage(Coverage::complete(1))
@@ -1117,6 +1170,188 @@ fn adb_file_upload(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
     done(e)
 }
 
+/// Install `apk` on the online device `serial` (both already validated) with `adb install`
+/// (`-r` with `replace`); returns the end of what adb printed. Shared by `adb_app_install` and Play.
+pub(crate) fn install_apk(adb: &Adb, serial: &str, apk: &std::path::Path, replace: bool) -> Result<String, ToolError> {
+    let adb = adb.clone().timeout(Duration::from_secs(300)).idle_timeout(Duration::from_secs(120));
+    ensure_online(&adb, serial)?;
+    let apk_s = apk.to_string_lossy().into_owned();
+    let args: Vec<&str> = if replace { vec!["install", "-r", &apk_s] } else { vec!["install", &apk_s] };
+    let out = adb.targeted(serial, args)?;
+    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
+    if !out.success || !combined.contains("Success") {
+        let failure = install_failure(&combined);
+        let remediation = match failure.as_deref() {
+            Some("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => {
+                "An app with this package name and another signature is installed; remove it with adb_app_remove, then try again."
+            }
+            Some("INSTALL_FAILED_INSUFFICIENT_STORAGE") => "The device is out of space; remove some apps or files, then try again.",
+            Some("INSTALL_FAILED_OLDER_SDK") => "The APK needs a newer Android than this device has; use a newer device or lower its minSdk.",
+            Some("INSTALL_FAILED_VERSION_DOWNGRADE") => "A newer version of this app is installed; remove it with adb_app_remove, then try again.",
+            _ => "The APK may be incompatible, unsigned for this device, or already installed; see the message.",
+        };
+        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("adb install failed: {}", tail_text(&combined).trim()))
+            .with_remediation(remediation)
+            .with_details(json!({"step": "install", "install_failure": failure, "serial": serial})));
+    }
+    Ok(tail_text(&combined))
+}
+
+/// The `INSTALL_FAILED_…` (or `INSTALL_PARSE_FAILED_…`) code in what `adb install` printed, so a
+/// client decides on the code, not on the words around it.
+pub(crate) fn install_failure(text: &str) -> Option<String> {
+    let start = text.find("INSTALL_FAILED_").or_else(|| text.find("INSTALL_PARSE_FAILED_"))?;
+    let code: String = text.get(start..)?.chars().take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_').take(80).collect();
+    Some(code)
+}
+
+/// Start `package`'s launcher activity on the online device `serial` (both already validated);
+/// returns the end of what the device printed. Shared by `adb_app_launch` and Play.
+pub(crate) fn launch_package(adb: &Adb, serial: &str, package: &str) -> Result<String, ToolError> {
+    ensure_online(adb, serial)?;
+    let line = format!("monkey -p {package} -c android.intent.category.LAUNCHER 1");
+    let out = adb.shell(serial, &line)?;
+    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
+    if !out.success || combined.contains("No activities found") || combined.contains("Error") {
+        let msg = tail_text(&combined);
+        let msg = msg.trim();
+        let detail = if msg.is_empty() { format!("exit code {:?}", out.code) } else { msg.to_string() };
+        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("Could not launch {package}: {detail}"))
+            .with_remediation("The app may have no launcher activity; use adb_activity_open with an explicit component.")
+            .with_details(json!({"step": "launch", "serial": serial})));
+    }
+    Ok(tail_text(&combined))
+}
+
+/// Force-stop `package` on the online device `serial` (both already validated). Shared by
+/// `adb_app_force_stop` and Play.
+pub(crate) fn force_stop(adb: &Adb, serial: &str, package: &str) -> Result<(), ToolError> {
+    ensure_online(adb, serial)?;
+    let out = adb.shell(serial, &format!("am force-stop {package}"))?;
+    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
+    if !out.success || combined.contains("Error") || combined.contains("Exception") {
+        let msg = tail_text(&combined);
+        let msg = msg.trim();
+        let detail = if msg.is_empty() { format!("exit code {:?}", out.code) } else { msg.to_string() };
+        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("am force-stop failed: {detail}")));
+    }
+    Ok(())
+}
+
+/// Private temporary copy of an APK staged for installation so `install_apk` and SHA-256
+/// correlation always read the exact same bytes even if the caller's path changes concurrently.
+struct StagedApk {
+    path: std::path::PathBuf,
+    sha256: String,
+}
+
+impl Drop for StagedApk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Copy `src` into a fresh file inside `dir` while computing the SHA-256 of the copied bytes,
+/// checking `cancel` between chunks so cancellation stops staging and removes the partial copy.
+fn stage_apk_copy(src: &std::path::Path, dir: &std::path::Path, cancel: &crate::CancelToken) -> Result<StagedApk, ToolError> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    cancel.check()?;
+    std::fs::create_dir_all(dir).map_err(|e| ToolError::io(dir.display(), e))?;
+    let mut reader = std::fs::File::open(src).map_err(|e| ToolError::io(src.display(), e))?;
+    let pid = std::process::id();
+    let (staged, mut writer) = loop {
+        cancel.check()?;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!("install-{pid}-{n}.apk"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            // Bind `staged` before `writer` so on any early return (including cancellation),
+            // `writer` closes the handle before `StagedApk::drop` removes the partial file.
+            Ok(f) => break (StagedApk { path: candidate, sha256: String::new() }, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(ToolError::io(candidate.display(), e)),
+        }
+    };
+    let mut staged = staged;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        cancel.check()?;
+        let n = reader.read(&mut buf).map_err(|e| ToolError::io(src.display(), e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        writer.write_all(&buf[..n]).map_err(|e| ToolError::io(staged.path.display(), e))?;
+    }
+    writer.flush().map_err(|e| ToolError::io(staged.path.display(), e))?;
+    drop(writer);
+    staged.sha256 = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(staged)
+}
+
+/// Whether `p` is a safe on-device APK path from `pm path` that can be passed to `sha256sum`
+/// without any shell metacharacters.
+fn valid_device_apk_path(p: &str) -> bool {
+    p.starts_with('/') && p.len() <= 512 && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'~' | b'='))
+}
+
+/// Extract the base APK path from `pm path <pkg>` stdout (`package:/data/app/.../base.apk`).
+fn parse_pm_path_apk(stdout: &str) -> Option<String> {
+    let paths: Vec<&str> = stdout.lines().filter_map(|l| l.trim().strip_prefix("package:")).filter(|p| valid_device_apk_path(p)).collect();
+    paths.iter().copied().find(|p| p.ends_with("/base.apk")).or_else(|| paths.first().copied()).map(str::to_string)
+}
+
+/// Extract a lowercase 64-hex SHA-256 digest from the first whitespace token of `sha256sum` output.
+fn parse_sha256sum_hex(stdout: &str) -> Option<String> {
+    let tok = stdout.split_whitespace().next()?;
+    (tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit())).then(|| tok.to_ascii_lowercase())
+}
+
+/// List third-party package names on `serial` (best-effort; `None` if adb shell fails).
+fn list_third_party_packages(adb: &Adb, serial: &str) -> Option<std::collections::BTreeSet<String>> {
+    let out = adb.shell(serial, "pm list packages -3").ok()?;
+    if !out.success {
+        return None;
+    }
+    Some(out.stdout_text().lines().filter_map(|l| l.trim().strip_prefix("package:").map(str::trim)).filter(|p| !p.is_empty()).map(str::to_string).collect())
+}
+
+/// Verify which newly installed package on `serial` actually matches the opaque SHA-256 of the
+/// local APK file just installed, using only `pm path` and `sha256sum` on the device. Returns
+/// `None` if no candidate matches or if the device cannot verify it.
+fn correlate_installed_package(adb: &Adb, serial: &str, apk_sha256: &str, candidates: &[String]) -> Option<String> {
+    let mut matched: Option<String> = None;
+    for pkg in candidates.iter().take(8) {
+        let Ok(pkg) = adb::validate_package(pkg) else { continue };
+        let Ok(path_out) = adb.shell(serial, &format!("pm path {pkg}")) else { continue };
+        if !path_out.success {
+            continue;
+        }
+        let Some(dev_apk) = parse_pm_path_apk(&path_out.stdout_text()) else { continue };
+        let Ok(sum_out) = adb.shell(serial, &format!("sha256sum {dev_apk}")) else { continue };
+        if !sum_out.success {
+            continue;
+        }
+        if parse_sha256sum_hex(&sum_out.stdout_text()).as_deref() == Some(apk_sha256) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(pkg.to_string());
+        }
+    }
+    matched
+}
+
 fn adb_app_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: InstallParams = parse_params(params)?;
     let serial = serial_of(&p.serial)?;
@@ -1124,18 +1359,25 @@ fn adb_app_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
     if !apk.is_file() {
         return Err(ToolError::invalid(format!("{} is not a file", apk.display())));
     }
-    let adb = adb_for(ctx)?.timeout(Duration::from_secs(300)).idle_timeout(Duration::from_secs(120));
-    ensure_online(&adb, serial)?;
+    let adb = adb_for(ctx)?;
+    let staged = stage_apk_copy(&apk, &ctx.session.config_dir().join("tmp"), &ctx.cancel)?;
+    let before = list_third_party_packages(&adb, serial);
+    let combined = install_apk(&adb, serial, &staged.path, p.replace)?;
+    // Establish an install-correlated package identity permitted in Clean Room mode: match any
+    // newly added package's on-device `base.apk` SHA-256 against the exact staged APK bytes that
+    // `install_apk` installed. An unrelated concurrent install fails the digest check.
+    let installed_package = before.and_then(|before_set| {
+        let after_set = list_third_party_packages(&adb, serial)?;
+        let added: Vec<String> = after_set.difference(&before_set).cloned().collect();
+        if added.is_empty() {
+            return None;
+        }
+        correlate_installed_package(&adb, serial, &staged.sha256, &added)
+    });
+    drop(staged);
     let apk_s = apk.to_string_lossy().into_owned();
-    let args: Vec<&str> = if p.replace { vec!["install", "-r", &apk_s] } else { vec!["install", &apk_s] };
-    let out = adb.targeted(serial, args)?;
-    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
-    if !out.success || !combined.contains("Success") {
-        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("adb install failed: {}", tail_text(&combined).trim()))
-            .with_remediation("The APK may be incompatible, unsigned for this device, or already installed; see the message."));
-    }
     let e = dev_ev(ctx, "adb_app_install", serial, json!({"serial": serial, "apk_path": apk_s, "replace": p.replace}))
-        .result(json!({"apk_path": apk, "replace": p.replace, "output": tail_text(&combined)}))
+        .result(json!({"apk_path": apk, "replace": p.replace, "installed_package": installed_package, "output": combined}))
         .summary(format!("Installed {}.", apk.display()))
         .limitation(Limitation::new("device_changed", "This installed an app onto the device."))
         .coverage(Coverage::complete(1))
@@ -1169,16 +1411,9 @@ fn adb_app_launch(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolEr
     let serial = serial_of(&p.serial)?;
     let package = adb::validate_package(&p.package)?;
     let adb = adb_for(ctx)?;
-    ensure_online(&adb, serial)?;
-    let line = format!("monkey -p {package} -c android.intent.category.LAUNCHER 1");
-    let out = adb.shell(serial, &line)?;
-    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
-    if combined.contains("No activities found") || combined.contains("Error") {
-        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("Could not launch {package}: {}", tail_text(&combined).trim()))
-            .with_remediation("The app may have no launcher activity; use adb_activity_open with an explicit component."));
-    }
+    let combined = launch_package(&adb, serial, package)?;
     let e = dev_ev(ctx, "adb_app_launch", serial, json!({"serial": serial, "package": package}))
-        .result(json!({"package": package, "output": tail_text(&combined)}))
+        .result(json!({"package": package, "output": combined}))
         .summary(format!("Launched {package}."))
         .limitation(Limitation::new("device_changed", "This started an app on the device."))
         .coverage(Coverage::complete(1))
@@ -1263,21 +1498,45 @@ fn extra_fragment(key: &str, ty: ExtraType, value: &str) -> Result<String, ToolE
     })
 }
 
+fn pm_clear_succeeded(success: bool, combined: &str) -> bool {
+    success && combined.contains("Success") && !combined.contains("Error") && !combined.contains("Exception")
+}
+
+fn clear_data(adb: &Adb, serial: &str, package: &str) -> Result<(), ToolError> {
+    ensure_online(adb, serial)?;
+    let out = adb.shell(serial, &format!("pm clear {package}"))?;
+    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
+    if !pm_clear_succeeded(out.success, &combined) {
+        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("pm clear failed: {}", tail_text(&combined).trim())));
+    }
+    Ok(())
+}
+
 fn adb_app_force_stop(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: PackageParams = parse_params(params)?;
     let serial = serial_of(&p.serial)?;
     let package = adb::validate_package(&p.package)?;
     let adb = adb_for(ctx)?;
-    ensure_online(&adb, serial)?;
-    let out = adb.shell(serial, &format!("am force-stop {package}"))?;
-    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
-    if combined.contains("Error") || combined.contains("Exception") {
-        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("am force-stop failed: {}", tail_text(&combined).trim())));
-    }
+    force_stop(&adb, serial, package)?;
     let e = dev_ev(ctx, "adb_app_force_stop", serial, json!({"serial": serial, "package": package}))
         .result(json!({"package": package}))
         .summary(format!("Force-stopped {package}."))
         .limitation(Limitation::new("device_changed", "This stopped an app on the device."))
+        .coverage(Coverage::complete(1))
+        .build()?;
+    done(e)
+}
+
+fn adb_app_clear_data(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    let p: PackageParams = parse_params(params)?;
+    let serial = serial_of(&p.serial)?;
+    let package = adb::validate_package(&p.package)?;
+    let adb = adb_for(ctx)?;
+    clear_data(&adb, serial, package)?;
+    let e = dev_ev(ctx, "adb_app_clear_data", serial, json!({"serial": serial, "package": package}))
+        .result(json!({"package": package, "cleared": true}))
+        .summary(format!("Cleared data and stopped {package}."))
+        .limitation(Limitation::new("device_changed", "This erased the app's saved data and stopped it on the device."))
         .coverage(Coverage::complete(1))
         .build()?;
     done(e)
@@ -1391,6 +1650,42 @@ fn list_dir_names(dir: &std::path::Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_failure_is_read_as_its_code() {
+        let said = "Performing Streamed Install\nadb: failed to install app.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.x signatures do not match]";
+        assert_eq!(install_failure(said).as_deref(), Some("INSTALL_FAILED_UPDATE_INCOMPATIBLE"));
+        assert_eq!(install_failure("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]").as_deref(), Some("INSTALL_PARSE_FAILED_NO_CERTIFICATES"));
+        assert_eq!(install_failure("error: device offline"), None);
+    }
+
+    #[test]
+    fn clear_data_is_a_separate_destructive_tool_and_requires_zero_exit() {
+        let reg = crate::Registry::with_all_tools();
+        let stop = reg.get("adb_app_force_stop").unwrap();
+        let clear = reg.get("adb_app_clear_data").unwrap();
+        assert!(!stop.effects.contains(Effects::MAY_DISCARD_DATA));
+        assert!(clear.effects.contains(Effects::MAY_DISCARD_DATA));
+        assert!(clear.effects.needs_consent());
+        assert!(pm_clear_succeeded(true, "Success\n"));
+        assert!(!pm_clear_succeeded(false, "Success\n"));
+        assert!(!pm_clear_succeeded(true, "Failed\n"));
+        assert!(!pm_clear_succeeded(true, "Success\nException: denied"));
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb.exe");
+        std::fs::write(&adb, b"stand-in").unwrap();
+        let mut s = crate::testing::session();
+        s.settings.engines.tools.adb = Some(adb);
+        let e = Engine::new(s);
+        let err = e
+            .call(
+                "adb_app_force_stop",
+                json!({"serial": "emulator-5554", "package": "com.example.app", "clear_data": true}),
+                CallOptions::new(Caller::Mcp).with_consent(crate::Consent::Granted),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadInput, "force-stop must not accept clear_data");
+    }
     use crate::tools::native_common::test_support::call_err;
     use crate::{CallOptions, Caller, Engine, Session, Settings};
 
@@ -1532,5 +1827,33 @@ mod tests {
         assert_eq!(clip("a€b", 2), ("a".to_string(), true));
         assert_eq!(clip("abc", 2), ("ab".to_string(), true));
         assert_eq!(clip("abc", 3), ("abc".to_string(), false));
+    }
+
+    #[test]
+    fn install_correlation_parsers_reject_unsafe_paths_and_bad_digests() {
+        assert_eq!(
+            parse_pm_path_apk("package:/data/app/~~abc==/com.me.app-xyz==/split_config.en.apk\npackage:/data/app/~~abc==/com.me.app-xyz==/base.apk\n"),
+            Some("/data/app/~~abc==/com.me.app-xyz==/base.apk".into())
+        );
+        assert_eq!(parse_pm_path_apk("package:/data/app/x; rm -rf /\n"), None);
+        assert_eq!(parse_pm_path_apk("package:relative/base.apk\n"), None);
+        let hex = "A".repeat(64);
+        assert_eq!(parse_sha256sum_hex(&format!("{hex}  /data/app/base.apk\n")), Some("a".repeat(64)));
+        assert_eq!(parse_sha256sum_hex("not-a-hash /data/app/base.apk\n"), None);
+        let f = craft_anything_testkit::temp_file("apk-digest.bin", b"opaque apk payload");
+        let tmp = tempfile::tempdir().unwrap();
+        let cancel = crate::CancelToken::default();
+        let staged = stage_apk_copy(&f, tmp.path(), &cancel).unwrap();
+        assert_eq!(staged.sha256.len(), 64);
+        assert_eq!(staged.sha256, craft_anything_evidence::sha256_hex(b"opaque apk payload"));
+        let staged_path = staged.path.clone();
+        assert!(staged_path.is_file());
+        drop(staged);
+        assert!(!staged_path.exists(), "staged APK copy is cleaned up on drop");
+
+        cancel.cancel();
+        let err = stage_apk_copy(&f, tmp.path(), &cancel).err().unwrap();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "cancelled staging leaves no partial copy");
     }
 }

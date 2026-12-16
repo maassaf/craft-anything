@@ -145,6 +145,7 @@ Check the asset keys	Vérifier les clés de ressources
 Save the key	Enregistrer la clé
 Forget the key	Oublier la clé
 Allow generated assets	Autoriser les ressources générées
+Stop a virtual device	Arrêter un appareil virtuel
 Stop generated assets	Arrêter les ressources générées
 Paste your {name} key	Collez votre clé {name}
 Generate custom pictures and models	Générer des images et des modèles sur mesure
@@ -394,6 +395,9 @@ A simple snake game	Un jeu du serpent simple
 Enter a full web address, like example.com or https://example.com/page.	Saisissez une adresse web complète, comme example.com ou https://example.com/page.
 Make my own version	Créer ma propre version
 Just look inside	Juste regarder à l'intérieur
+Record a walkthrough	Enregistrer un parcours
+Replay a walkthrough	Rejouer un parcours
+Tap, type and swipe	Toucher, saisir et balayer
 Work on my project	Travailler sur mon projet
 Work on a project you already have	Travailler sur un projet que vous avez déjà
 Pick its folder, say what you want, then press Start.	Choisissez son dossier, dites ce que vous voulez, puis appuyez sur Démarrer.
@@ -440,6 +444,7 @@ just now	à l'instant
 {n} h ago	il y a {n} h
 {n} days ago	il y a {n} jours
 Needs you	Vous attend
+Virtual devices	Appareils virtuels
 Waiting	En attente
 Interrupted	Interrompu
 Rename the project	Renommer le projet
@@ -496,6 +501,7 @@ Frozen copy	Copie figée
 Light copy: shares big files with the project	Copie légère : partage les gros fichiers avec le projet
 Live: the project's latest build	En direct : la dernière version du projet
 Open another copy	Ouvrir une autre copie
+Controls on the screen	Contrôles à l'écran
 Copies share the files it saves beside itself.	Les copies partagent les fichiers qu'il enregistre à côté de lui.
 Close it	Le fermer
 Open	Ouvrir
@@ -726,7 +732,8 @@ Keep going without asking	Continuer sans demander
 The builder's questions	Les questions du constructeur
 When the builder needs a choice made: show it to you and wait, or let it decide and say what it chose. Each project can choose for itself under its prompt box.	Quand le constructeur a un choix à faire : vous le montrer et attendre, ou le laisser décider et dire ce qu'il a choisi. Chaque projet peut choisir sous sa zone de saisie.
 Study apps by running them	Étudier les applications en les lançant
-When you rebuild an app or game, start it once to picture its window and compare the rebuild with it. It runs that program.	Quand vous reconstruisez une application ou un jeu, la lancer une fois pour capturer sa fenêtre et y comparer la reconstruction. Cela exécute ce programme.
+Start an app or game once to picture its window, or put an Android app on a device or emulator and tap through it, to compare the rebuild with it. It runs that program.	Quand vous reconstruisez une application ou un jeu, la lancer une fois pour capturer sa fenêtre et y comparer la reconstruction ; une application Android est installée sur un appareil ou un émulateur connecté et ses écrans sont parcourus par des touchers. Cela exécute ce programme.
+Run on Android	Lancer sur Android
 Run to study	Lancer pour étudier
 Allowed in	Autorisé dans
 Nothing allowed yet.	Rien d'autorisé pour l'instant.
@@ -984,8 +991,10 @@ An Android app package: the file you install on a phone.	Un paquet d'application
 An Apple settings file (plist)	Un fichier de réglages Apple (plist)
 Analyse a JavaScript app	Analyser une application JavaScript
 Analyse a page's JavaScript	Analyser le JavaScript d'une page
+Android SDK on this computer	SDK Android sur cet ordinateur
 Android app code (DEX)	Code d'application Android (DEX)
 Android app components	Composants d'une application Android
+Android app in several files	App Android en plusieurs fichiers
 Android app package	Paquet d'application Android
 Android apps	Applications Android
 Android class	Classe Android
@@ -994,11 +1003,14 @@ Android resources	Ressources Android
 Annotate function	Annoter la fonction
 Answer a project's question	Répondre à la question d'un projet
 App details on device	Détails de l'application sur l'appareil
+App frameworks	Frameworks de l'app
+App state on device	État de l'app sur l'appareil
 Apple apps	Applications Apple
 Apply model options	Appliquer les options du modèle
 Approve an agent action	Approuver une action d'un agent
 Architectures	Architectures
 Ask about a build	Poser une question sur une construction
+Ask for a change, e.g. "a bigger search bar" or "add a settings screen"	Demandez une modification, par ex. « une barre de recherche plus grande » ou « ajoute un écran de réglages »
 Ask for a change, e.g. "bigger buttons" or "add a dark mode"	Demander une modification, par ex. "boutons plus grands" ou "ajouter un mode sombre"
 Ask for a change, e.g. "make it faster" or "add a high-score table"	Demander une modification, par ex. "le rendre plus rapide" ou "ajouter un tableau des meilleurs scores"
 Ask the person	Demander à la personne
@@ -1051,6 +1063,7 @@ Compare two page captures	Comparer deux captures de page
 Compare two runs	Comparer deux exécutions
 Compare two screenshots	Comparer deux captures d'écran
 Comparing and rebuilding	Comparer et reconstruire
+Compiled Android code (ODEX/VDEX)	Code Android compilé (ODEX/VDEX)
 Compiled Python file	Fichier Python compilé
 Connect agent apps	Connecter des applications d'agent
 Connect to a browser	Se connecter à un navigateur
@@ -1321,6 +1334,7 @@ Start a GDB session	Démarrer une session GDB
 Start a Rizin debug session	Démarrer une session de débogage Rizin
 Start a rebuild	Démarrer une reconstruction
 Start a stand-in backend	Démarrer un backend de remplacement
+Start a virtual device	Démarrer un appareil virtuel
 Start an activity	Démarrer une activité
 Stop a pinned build	Arrêter une construction épinglée
 Stop a rebuild	Arrêter une reconstruction
@@ -1394,6 +1408,7 @@ Write pseudo-C to a folder	Écrire du pseudo-C dans un dossier
 Write the brief	Rédiger le brief
 Write the handoff	Rédiger la passation
 Wrote {what} to {}	{what} écrit dans {}
+Your Android app is ready	Votre app Android est prête
 Your app is ready	Votre application est prête
 Your game is ready	Votre jeu est prêt
 Your website is ready	Votre site web est prêt
@@ -1461,6 +1476,13 @@ Couldn't change the approvals:	Impossible de modifier les autorisations :
 What the builder may do without asking you, in this project.	Ce que le constructeur peut faire sans vous demander, dans ce projet.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	Par défaut suit le mode automatique : activé, ce qui peut être annulé se fait et le reste est refusé ; désactivé, le constructeur demande.
 Connecting to {name}… {seconds} s	Connexion à {name}… {seconds} s
+Look for the Android SDK	Chercher le SDK Android
+Build tools {version}	Outils de compilation {version}
+No build tools found	Aucun outil de compilation trouvé
+bundletool is here	bundletool est présent
+bundletool is missing	bundletool est absent
+Install Android Studio, or set the adb path below.	Installez Android Studio, ou indiquez le chemin d'adb ci-dessous.
+iOS app archive	Archive d'application iOS
 Custom endpoint	Point d'accès personnalisé
 Custom LLM endpoint	Point d'accès LLM personnalisé
 Any engine that speaks the OpenAI API, such as llama.cpp, or a hosted service with its key.	Tout moteur qui parle l'API OpenAI, comme llama.cpp, ou un service en ligne avec sa clé.
