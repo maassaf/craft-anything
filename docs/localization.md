@@ -104,7 +104,9 @@ Add new strings in a file of your own in each language folder, named for your br
 item (`de/r5.4-context-budget.tsv`), not at the end of `core.tsv`: two PRs that append to the same
 file conflict as soon as one merges, while two new files never do (#1465). A key may appear in
 only one file of a folder; the build fails on a duplicate, naming both files. A `.tsv` left
-beside the language folders fails the build too: it belongs inside a language folder.
+beside the language folders fails the build too: it belongs inside a language folder. The separate
+`awaiting/` folder holds strings still waiting for translation, one PR per file; `build.rs` skips
+it.
 
 The catalogs cover first run, new projects, project controls, Settings, the
 workbench, tool titles, tool groups, target descriptions, tooltips and
@@ -164,14 +166,17 @@ widget labels and registered engine tool titles and groups; it also runs in
 held in tables, so review those when adding or changing UI code.
 
 A UI change can land with its new strings in English while native speakers review the
-translations in a PR of their own. List each new string in `crates/ui-egui/src/i18n/awaiting.txt`
-(one per line, as in a catalog's first column). The coverage command lets the strings listed
-there be missing, and the app shows them in English until a catalog has them. The command fails
-once a listed string is in every catalog, or is no longer shown, so the translation PR takes it
-out of the list. The catalog tests require every catalog to have the same keys, so that PR adds
-each string to all of them at once. Only strings the command finds can be listed: a literal in
-`tr`, `trf` or a widget's label, not one passed through a constant (`tr(LABEL)`), which the
-command can't see and would report as not shown.
+translations in a PR of their own. List each new string in a file of your own under
+`crates/ui-egui/src/i18n/awaiting/` (one per line, as in a catalog's first column), named for your
+branch or roadmap item (`awaiting/r5.4-context-budget.txt`), not at the end of `core.txt`: two PRs
+that append to the same file conflict as soon as one merges. The coverage command reads every
+`.txt` file there in name order, lets the strings listed be missing, and the app shows them in
+English until a catalog has them. The command fails once a listed string is in every catalog, or
+is no longer shown, so the translation PR takes it out of the list. The catalog tests require
+every catalog to have the same keys, so that PR adds each string to all of them at once. Only
+strings the command finds can be listed: a literal in `tr`, `trf` or a widget's label, not one
+passed through a constant (`tr(LABEL)`), which the command can't see and would report as not
+shown.
 
 The existing snapshot example accepts any catalog code with `--lang`, such as
 `--lang zh-hant` or `--lang ko`, for example:

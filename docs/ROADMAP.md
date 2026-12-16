@@ -445,8 +445,11 @@ only when it's green and a maintainer has fully reviewed it, code as well as wor
 - [x] A `.tsv` left beside the language folders fails the catalog build, through the same
       `join_catalogs` that already refuses a key shared by two files (#1465, follow-up to #1860)
       — claimed: javapriyan, branch bugfix/r5.2-catalog-duplicate-and-stray-checks
-- [ ] `i18n/awaiting.txt` is still one shared list that PRs append to, so two UI changes that
-      each list strings awaiting translation still conflict there (#1465)
+- [x] `i18n/awaiting.txt` was one shared list that PRs appended to, so two UI changes that each
+      listed strings awaiting translation conflicted there (#1465): awaiting strings now live in
+      `i18n/awaiting/*.txt`, each PR adding its own file, read in name order by the coverage
+      command while `build.rs` skips the folder
+      — claimed: AlexJoaquimPereira, branch chore/r5.2-awaiting-fragments
 
 ### R5.3 A builder that can't make progress stops
 Owner: open · Status: todo

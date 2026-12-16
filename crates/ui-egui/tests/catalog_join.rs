@@ -11,11 +11,13 @@ fn a_languages_catalog_files_are_joined_in_name_order() {
     let src = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(src.path().join("de")).unwrap();
+    std::fs::create_dir_all(src.path().join("awaiting")).unwrap();
     // The last line of a file without a line break must not run into the next file's first.
     std::fs::write(src.path().join("de/r5.4-budget.tsv"), "Budget\tBudget").unwrap();
     std::fs::write(src.path().join("de/core.tsv"), "# de\nSettings\tEinstellungen\n").unwrap();
     std::fs::write(src.path().join("de/notes.txt"), "not a catalog\tnope\n").unwrap();
-    std::fs::write(src.path().join("awaiting.txt"), "Budget\n").unwrap();
+    std::fs::write(src.path().join("awaiting/core.txt"), "Budget\n").unwrap();
+    std::fs::write(src.path().join("awaiting/r5.2-awaiting-fragments.txt"), "Wrapping\n").unwrap();
     // A catalog left from a build when a language's folder still existed.
     std::fs::write(
         out.path().join("fr.tsv"),
@@ -23,10 +25,11 @@ fn a_languages_catalog_files_are_joined_in_name_order() {
 ",
     )
     .unwrap();
-    build::join_catalogs(src.path(), out.path());
+    let problems = build::join_catalogs(src.path(), out.path());
+    assert!(problems.is_empty(), "{problems:?}");
     let joined = std::fs::read_to_string(out.path().join("de.tsv")).unwrap();
     assert_eq!(joined, "# de\nSettings\tEinstellungen\nBudget\tBudget\n");
-    assert!(!out.path().join("awaiting.tsv").exists(), "only folders are catalogs");
+    assert!(!out.path().join("awaiting.tsv").exists(), "the awaiting folder is not a language catalog");
     assert!(!out.path().join("fr.tsv").exists(), "a removed language's old catalog is cleared");
 }
 
@@ -61,8 +64,9 @@ fn a_tsv_beside_the_language_folders_fails_the_build() {
     let src = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(src.path().join("de")).unwrap();
+    std::fs::create_dir_all(src.path().join("awaiting")).unwrap();
     std::fs::write(src.path().join("de/core.tsv"), "Settings\tEinstellungen\n").unwrap();
-    std::fs::write(src.path().join("awaiting.txt"), "Settings\n").unwrap();
+    std::fs::write(src.path().join("awaiting/core.txt"), "Settings\n").unwrap();
     assert!(build::join_catalogs(src.path(), out.path()).is_empty());
     assert!(out.path().join("de.tsv").is_file());
     std::fs::write(src.path().join("fr.tsv"), "Settings\tParamètres\n").unwrap();
@@ -84,4 +88,12 @@ fn every_language_is_a_folder() {
             lang.code
         );
     }
+}
+
+/// The awaiting list is a folder of per-PR files, not the old shared file.
+#[test]
+fn the_awaiting_list_is_a_folder_of_fragments() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+    assert!(!src.join("awaiting.txt").exists(), "the old shared awaiting list is gone");
+    assert!(src.join("awaiting").is_dir(), "awaiting strings live in i18n/awaiting/");
 }

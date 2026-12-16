@@ -41,7 +41,8 @@ fn main() {
 
 /// Joins each language's catalog files (`src/i18n/<code>/*.tsv`, in name order) into
 /// `<out>/<code>.tsv`, which `i18n.rs` embeds. A PR adds its strings in a file of its own, so two
-/// PRs that add strings don't touch the same lines (#1465).
+/// PRs that add strings don't touch the same lines (#1465). The `awaiting/` folder holds strings
+/// still waiting for translation and isn't a language catalog.
 ///
 /// The returned lines are also printed as `cargo::error`, so they fail the build: a key shared by
 /// two files of one language ([`join_files`]), or a `.tsv` left beside the language folders.
@@ -59,6 +60,9 @@ pub fn join_catalogs(src: &Path, out: &Path) -> Vec<String> {
     let mut dirs = Vec::new();
     for path in paths {
         if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == AWAITING_DIR) {
+                continue;
+            }
             dirs.push(path);
         } else if path.is_file() && path.extension().is_some_and(|ext| ext == "tsv") {
             // The old layout was one `i18n/<code>.tsv`. Leaving it there would hide it from the join.
@@ -143,6 +147,9 @@ pub fn join_files(files: &[PathBuf]) -> Result<String, Vec<String>> {
     }
     if problems.is_empty() { Ok(joined) } else { Err(problems) }
 }
+
+/// Folder beside the language catalogs holding strings still awaiting translation.
+const AWAITING_DIR: &str = "awaiting";
 
 /// A folder's entries in name order; an entry that can't be read is an error, not a gap.
 fn entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
