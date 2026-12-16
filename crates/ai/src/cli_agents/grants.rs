@@ -132,8 +132,9 @@ const DECLARED: &[Declared] = &[
     // The server goes in a private `OPENCODE_CONFIG` file the run names (#481); `--auto` decides
     // what it may do by itself.
     Declared { id: "opencode", path: Path::Argv, tool_server: Given::Yes, approvals: Given::No, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
-    // Run with `--dangerously-skip-permissions`, and nothing hands it our server.
-    Declared { id: "antigravity", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
+    // `agy acp` carries our server in `session/new` and asks via `session/request_permission`;
+    // `agy -p` is not used (it lacks our server/approvals and violates consumer ToS, #929).
+    Declared { id: "antigravity", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
     Declared { id: "hermes", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
     // Nothing can ask in `-p`, so its changing tools are switched off outside a build instead.
     Declared { id: "maki", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },

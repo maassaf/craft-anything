@@ -507,7 +507,8 @@ fn selected_acp_args(adapter: &dyn AgentAdapter, agent: &str, options: &BackendO
     if adapter.has_model_catalog() && !adapter.requires_acp() && (options.cli_model.is_some() || options.cli_thinking.is_some()) {
         return None;
     }
-    acp::acp_args(agent).filter(|_| options.acp.unwrap_or_else(|| adapter.requires_acp()))
+    let canonical = adapter.ids().first().copied().unwrap_or(agent);
+    acp::acp_args(canonical).filter(|_| options.acp.unwrap_or_else(|| adapter.requires_acp()))
 }
 
 fn toml_string(s: &str) -> String {
@@ -1081,7 +1082,8 @@ fn acp_for(spec: &CliSpec) -> Option<AcpConversation> {
     let access = access_for(spec.builder.is_some(), spec.deep, spec.question);
     let mut args = adapter.acp_options(&spec.options, access);
     args.extend(acp_args.iter().map(|a| a.to_string()));
-    args.extend(acp::model_args(&agent, spec.options.cli_model.as_deref()));
+    let canonical = adapter.ids().first().copied().unwrap_or(&agent);
+    args.extend(acp::model_args(canonical, spec.options.cli_model.as_deref()));
     // After the mode words and model flag, still before a trailing subcommand (`stdio` for Grok).
     args.extend(adapter.acp_mode_options(&spec.options, access));
     let cwd = spec.project.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(std::env::temp_dir);
@@ -3484,9 +3486,32 @@ mod tests {
     #[cfg(unix)]
     fn retry_after_checking_flags(send_first: bool) {
         use std::os::unix::fs::PermissionsExt;
+        struct RetryFlagAdapter;
+        impl AgentAdapter for RetryFlagAdapter {
+            fn ids(&self) -> &'static [&'static str] {
+                &["retry-flag-test"]
+            }
+            fn args(&self, cx: &ArgsCx) -> Vec<String> {
+                let mut a = cx.options.args.clone();
+                if let Some(r) = cx.resume {
+                    a.extend(["--conversation".into(), r.to_string()]);
+                }
+                a.extend(["--output-format".into(), "stream-json".into(), "-p".into(), format!("{}{}", cx.preamble, cx.prompt)]);
+                a
+            }
+            fn required_flags(&self) -> (&'static [&'static str], &'static [&'static str]) {
+                (&["--help"], &["--output-format", "stream-json"])
+            }
+            fn streams_json(&self) -> bool {
+                true
+            }
+            fn resumes(&self) -> bool {
+                true
+            }
+        }
         for supported in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let program = dir.path().join("agy");
+            let program = dir.path().join("retry-flag-test");
             let help = if supported { "--output-format stream-json" } else { "old command options" };
             let script = format!(
                 "#!/bin/sh\nd=$(dirname \"$0\")\nif [ \"$1\" = --help ]; then echo '{help}'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$d/argv\"\necho run >> \"$d/runs\"\nexit 7\n"
@@ -3494,15 +3519,17 @@ mod tests {
             std::fs::write(&program, script).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
             let config = BackendConfig {
-                name: "Antigravity".into(),
+                name: "RetryTest".into(),
                 kind: BackendKind::AgentCli,
-                model: "antigravity".into(),
+                model: "retry-flag-test".into(),
                 base_url: None,
                 ssh_host: None,
                 enabled: true,
             };
             let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
-            let mut spec = CliSpec::new(config, options, false, None);
+            let mut adapters = AgentAdapters::built_in();
+            adapters.register(Arc::new(RetryFlagAdapter));
+            let mut spec = CliSpec::new(config, options, false, None).with_adapters(adapters);
             spec.preamble = Some("P:".into());
             spec.resume = Some("saved".into());
             let mut c = CliConversation::new(spec);
@@ -4348,6 +4375,14 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         assert!(acp_for(&spec).is_none());
         spec.config.model = "copilot".into();
         assert!(acp_for(&spec).is_some());
+        for alias in ["antigravity", "agy"] {
+            spec.config.model = alias.into();
+            spec.options.acp = None;
+            spec.question = false;
+            assert!(acp_for(&spec).is_some(), "{alias} should route to ACP");
+            spec.options.acp = Some(false);
+            assert!(acp_for(&spec).is_none(), "{alias} should respect acp = false");
+        }
     }
 
     /// A remote host runs whichever craft-anything-cli it has, of any release. Every release, from

@@ -1,10 +1,16 @@
-//! Antigravity (`agy`). Flags are checked against `agy --help`.
+//! Antigravity (`agy`), driven over ACP (`agy acp`).
 //!
-//! Antigravity runs prompts non-interactively with `--output-format stream-json -p <prompt>`.
-//! In builder mode, `--dangerously-skip-permissions` is passed so tool requests proceed without prompting.
+//! Why ACP and not `agy -p`: `agy -p` (`--output-format stream-json -p`) violates Google's
+//! consumer Terms of Service when wrapped inside third-party agent loops (#929), and has no
+//! channel for Craft Anything's MCP server or per-action approval prompts. Over ACP (`agy acp`),
+//! messages travel in the session, our MCP server is passed in `session/new`, `mode` is pinned to
+//! `"default"` so edits and commands ask via `session/request_permission`, and any `cli_model`
+//! override is applied through `session/set_config_option`.
 
 use super::*;
 
+/// Antigravity's ACP-only adapter (`agy acp`). `acp = false` or an SSH host fails closed rather
+/// than falling back to `agy -p` or an interactive terminal.
 pub struct Antigravity;
 
 impl AgentAdapter for Antigravity {
@@ -12,109 +18,73 @@ impl AgentAdapter for Antigravity {
         &["antigravity", "agy"]
     }
 
-    fn args(&self, cx: &ArgsCx) -> Vec<String> {
-        let mut a = cx.options.args.clone();
-        if cx.builder {
-            a.push("--dangerously-skip-permissions".into());
-        }
-        if let Some(m) = &cx.options.cli_model {
-            a.extend(["--model".into(), m.clone()]);
-        }
-        if let Some(r) = cx.resume {
-            a.extend(["--conversation".into(), r.to_string()]);
-        }
-        a.extend(["--output-format".into(), "stream-json".into(), "-p".into(), format!("{}{}", cx.preamble, cx.prompt)]);
-        a
+    fn args(&self, _cx: &ArgsCx) -> Vec<String> {
+        // The native runner refuses `requires_acp` before asking for arguments.
+        Vec::new()
+    }
+
+    fn requires_acp(&self) -> bool {
+        true
+    }
+
+    fn plain_fallback(&self) -> bool {
+        false
+    }
+
+    fn answers_questions(&self) -> bool {
+        false
     }
 
     fn required_flags(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        (&["--help"], &["--output-format", "stream-json"])
-    }
-
-    fn streams_json(&self) -> bool {
-        true
+        (&["--help"], &["acp"])
     }
 
     fn resumes(&self) -> bool {
         true
     }
 
-    fn parse(&self, p: &mut StreamParser, v: &Value) -> Vec<AgentEvent> {
-        let mut out = Vec::new();
-        let event = v.get("event").and_then(Value::as_str).unwrap_or_default();
-        match event {
-            "init" => {
-                if let Some(id) = v.get("conversation_id").and_then(Value::as_str) {
-                    p.session_id = Some(id.to_string());
-                }
-            }
-            "step_update" => {
-                let Some(su) = v.get("step_update") else { return out };
-                if let Some(id) = su.get("conversation_id").and_then(Value::as_str) {
-                    p.session_id.get_or_insert_with(|| id.to_string());
-                }
-                let step_type = su.get("step_type").and_then(Value::as_str).unwrap_or_default();
-                let state = su.get("state").and_then(Value::as_str).unwrap_or_default();
-                match step_type {
-                    "agent_response" => {
-                        if let Some(text) = su.get("text_delta").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                            out.push(AgentEvent::TextDelta { text: text.to_string() });
-                        }
-                    }
-                    "tool" => {
-                        let id = su.get("step_index").map(|i| i.to_string()).unwrap_or_default();
-                        let name = su.get("tool_name").or_else(|| su.pointer("/tool_info/name")).and_then(Value::as_str).unwrap_or_default();
-                        if state == "ACTIVE" {
-                            let input = su.pointer("/tool_info/parameters").cloned().unwrap_or(Value::Null);
-                            out.push(p.started(&id, name, input));
-                        } else if state == "DONE" || state == "ERROR" {
-                            if !p.tool_names.contains_key(&id) {
-                                let input = su.pointer("/tool_info/parameters").cloned().unwrap_or(Value::Null);
-                                out.push(p.started(&id, name, input));
-                            }
-                            let ok = state != "ERROR" && su.pointer("/tool_info/error").is_none();
-                            let text = su.pointer("/tool_info/output").or_else(|| su.pointer("/tool_info/error")).map(content_text).unwrap_or_default();
-                            out.push(p.finished(&id, ok, &text));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "result" => {
-                p.saw_result = true;
-                if let Some(res) = v.get("result") {
-                    if let Some(u) = res.get("usage") {
-                        let in_tok = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-                        let cache_tok = u.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
-                        p.input_tokens = in_tok.saturating_add(cache_tok);
-                        let out_tok = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-                        let think_tok = u.get("thinking_tokens").and_then(Value::as_u64).unwrap_or(0);
-                        p.output_tokens = out_tok.saturating_add(think_tok);
-                    }
-                    if res.get("status").and_then(Value::as_str) == Some("ERROR") {
-                        let reply = res.get("response").and_then(Value::as_str).unwrap_or_default();
-                        let why = res.get("error").and_then(Value::as_str).unwrap_or("run failed");
-                        if reply.trim().is_empty() {
-                            out.push(AgentEvent::Error { message: format!("Antigravity: {why}"), remediation: None, log: None });
-                        } else {
-                            // Antigravity keeps reporting a conversation's old error (its `error_id`
-                            // names a step from an earlier turn) on every later result, even after a
-                            // turn answers in full. A reply that came back ends the turn as done;
-                            // the words stay visible without failing work that succeeded.
-                            out.push(AgentEvent::Status {
-                                text: format!("Antigravity replied, yet still reports an earlier error of the conversation: {why}"),
-                            });
-                        }
-                    }
-                }
-            }
-            "error" => {
-                let msg = v.pointer("/error/message").or_else(|| v.get("error")).and_then(Value::as_str).unwrap_or("unknown error");
-                out.push(AgentEvent::Error { message: format!("Antigravity: {msg}"), remediation: None, log: None });
-            }
-            _ => {}
+    fn check_tool_server(&self, stop: &CancelToken) -> Result<(), ToolError> {
+        cli_can_start(craft_anything_platform::self_cli_path().as_deref(), stop)
+    }
+
+    fn acp_options(&self, _options: &BackendOptions, _access: Access) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn acp_session_config(&self, options: &BackendOptions) -> Vec<(String, String)> {
+        // Pin ACP mode to "default" so edits and commands go through `session/request_permission`
+        // even if the user's saved Antigravity settings default to `accept-edits` or `auto`.
+        let mut config = vec![("mode".to_string(), "default".to_string())];
+        if let Some(model) = options.cli_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            config.push(("model".to_string(), model.to_string()));
         }
-        out
+        config
+    }
+
+    fn validate_options(&self, options: &BackendOptions) -> Result<(), ToolError> {
+        if options.args.is_empty() {
+            Ok(())
+        } else {
+            Err(ToolError::invalid("Extra Antigravity arguments could bypass Craft Anything's approval checks.")
+                .with_remediation("Remove this backend's extra arguments. Set its program and model through the backend options instead."))
+        }
+    }
+
+    fn validate_access(&self, access: Access) -> Result<(), ToolError> {
+        match access {
+            Access::Build => Ok(()),
+            Access::Analyse | Access::CleanRoomAnalyse | Access::CleanRoomBuild | Access::CleanRoomQuestion | Access::Question => Err(ToolError::invalid(
+                "Antigravity ACP runs in Deep build mode only; Clean room, deep chat, and questions cannot restrict its built-in file tools.",
+            )
+            .with_remediation("Use a deep build with Antigravity.")),
+        }
+    }
+
+    fn sign_in_fix(&self) -> Option<String> {
+        Some(
+            "Sign in with `agy login` (or `agy acp --login` on older ACP releases) in a terminal, then try again. Antigravity keeps the sign-in; Craft Anything never sees it."
+                .into(),
+        )
     }
 }
 
@@ -122,189 +92,34 @@ impl AgentAdapter for Antigravity {
 mod tests {
     use super::*;
 
-    fn args(builder: bool, resume: Option<&str>, options: &BackendOptions) -> Vec<String> {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
-        Antigravity.args(&ArgsCx {
-            options,
-            prompt: "analyse repo",
-            preamble: "PRE ",
-            mcp: &mcp,
-            resume,
-            builder,
-            reads_checked: false,
-            question: false,
-            message_file: None,
-            run_dir: None,
-        })
+    #[test]
+    fn antigravity_is_acp_only_and_registered() {
+        let registry = AgentAdapters::built_in();
+        let adapter = registry.for_agent("antigravity");
+        assert!(adapter.ids().contains(&"antigravity"));
+        assert!(registry.for_agent("agy").ids().contains(&"antigravity"));
+        assert!(adapter.requires_acp() && !adapter.plain_fallback() && !adapter.answers_questions() && adapter.resumes());
+        assert_eq!(adapter.required_flags(), (&["--help"][..], &["acp"][..]));
+        assert!(!adapter.acp_mcp_stdio_type());
     }
 
     #[test]
-    fn antigravity_args_construction() {
-        let default_opts = BackendOptions::default();
-        assert_eq!(args(false, None, &default_opts), ["--output-format", "stream-json", "-p", "PRE analyse repo"]);
-
-        let builder_opts =
-            BackendOptions { cli_model: Some("Gemini 3.8 Flash (Medium)".into()), args: vec!["--add-dir".into(), "/repo".into()], ..Default::default() };
+    fn antigravity_pins_default_mode_and_applies_cli_model_in_session_config() {
+        assert_eq!(Antigravity.acp_session_config(&BackendOptions::default()), vec![("mode".to_string(), "default".to_string())]);
+        let with_model = BackendOptions { cli_model: Some("gemini-4-hydrogen".into()), ..Default::default() };
         assert_eq!(
-            args(true, Some("conv-123"), &builder_opts),
-            [
-                "--add-dir",
-                "/repo",
-                "--dangerously-skip-permissions",
-                "--model",
-                "Gemini 3.8 Flash (Medium)",
-                "--conversation",
-                "conv-123",
-                "--output-format",
-                "stream-json",
-                "-p",
-                "PRE analyse repo"
-            ]
+            Antigravity.acp_session_config(&with_model),
+            vec![("mode".to_string(), "default".to_string()), ("model".to_string(), "gemini-4-hydrogen".to_string())]
         );
-        assert!(Antigravity.resumes());
-        assert_eq!(Antigravity.required_flags(), (&["--help"][..], &["--output-format", "stream-json"][..]));
-        assert!(AgentAdapters::built_in().for_agent("antigravity").ids().contains(&"antigravity"));
-        assert!(AgentAdapters::built_in().for_agent("agy").ids().contains(&"agy"));
     }
 
     #[test]
-    fn antigravity_stream_parsing() {
-        let adapter: Arc<dyn AgentAdapter> = Arc::new(Antigravity);
-        let mut p = StreamParser::new(adapter);
-
-        let init = json!({
-            "event": "init",
-            "conversation_id": "conv-456",
-            "init": {"cwd": "/tmp", "permission_mode": "always-proceed"}
-        });
-        assert!(p.line(&init.to_string()).is_empty());
-        assert_eq!(p.session_id.as_deref(), Some("conv-456"));
-
-        let text_step = json!({
-            "event": "step_update",
-            "step_update": {
-                "conversation_id": "conv-456",
-                "step_index": 1,
-                "state": "ACTIVE",
-                "step_type": "agent_response",
-                "text_delta": "Hello from Antigravity!"
-            }
-        });
-        let evs = p.line(&text_step.to_string());
-        assert_eq!(evs.len(), 1);
-        match &evs[0] {
-            AgentEvent::TextDelta { text } => assert_eq!(text, "Hello from Antigravity!"),
-            other => panic!("expected TextDelta, got {other:?}"),
-        }
-
-        let tool_active = json!({
-            "event": "step_update",
-            "step_update": {
-                "step_index": 2,
-                "state": "ACTIVE",
-                "step_type": "tool",
-                "tool_name": "run_command",
-                "tool_info": {
-                    "name": "run_command",
-                    "parameters": {"CommandLine": "cargo check"}
-                }
-            }
-        });
-        let evs = p.line(&tool_active.to_string());
-        assert_eq!(evs.len(), 1);
-        match &evs[0] {
-            AgentEvent::ToolStarted { call_id, tool, input } => {
-                assert_eq!(call_id, "2");
-                assert_eq!(tool, "run_command");
-                assert_eq!(input["CommandLine"], "cargo check");
-            }
-            other => panic!("expected ToolStarted, got {other:?}"),
-        }
-
-        let tool_done = json!({
-            "event": "step_update",
-            "step_update": {
-                "step_index": 2,
-                "state": "DONE",
-                "step_type": "tool",
-                "tool_name": "run_command",
-                "tool_info": {
-                    "name": "run_command",
-                    "parameters": {"CommandLine": "cargo check"},
-                    "output": "Finished dev profile"
-                }
-            }
-        });
-        let evs = p.line(&tool_done.to_string());
-        assert_eq!(evs.len(), 1);
-        match &evs[0] {
-            AgentEvent::ToolFinished { call_id, tool, ok, summary, .. } => {
-                assert_eq!(call_id, "2");
-                assert_eq!(tool, "run_command");
-                assert!(ok);
-                assert_eq!(summary, "Finished dev profile");
-            }
-            other => panic!("expected ToolFinished, got {other:?}"),
-        }
-
-        let result = json!({
-            "event": "result",
-            "result": {
-                "conversation_id": "conv-456",
-                "status": "SUCCESS",
-                "response": "Done!",
-                "usage": {
-                    "input_tokens": 100,
-                    "output_tokens": 50,
-                    "thinking_tokens": 10,
-                    "cache_read_tokens": 20,
-                    "total_tokens": 180
-                }
-            }
-        });
-        let evs = p.line(&result.to_string());
-        assert!(evs.is_empty());
-        assert!(p.saw_result);
-        assert_eq!(p.input_tokens, 120);
-        assert_eq!(p.output_tokens, 60);
-
-        let err = json!({
-            "event": "error",
-            "error": "authentication expired"
-        });
-        let evs = p.line(&err.to_string());
-        assert_eq!(evs.len(), 1);
-        match &evs[0] {
-            AgentEvent::Error { message, .. } => assert!(message.contains("authentication expired")),
-            other => panic!("expected Error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_error_result_that_carries_a_reply_keeps_the_turn_alive() {
-        let adapter: Arc<dyn AgentAdapter> = Arc::new(Antigravity);
-        let mut p = StreamParser::new(adapter);
-        let result = json!({
-            "event": "result",
-            "result": {
-                "conversation_id": "conv-456",
-                "status": "ERROR",
-                "response": "I rebuilt the app and committed.\n",
-                "error": "API error (attempt 2): request failed: stream idle timeout (5m0s): context deadline exceeded",
-                "usage": {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 15}
-            }
-        });
-        let evs = p.line(&result.to_string());
-        assert_eq!(evs.len(), 1);
-        match &evs[0] {
-            AgentEvent::Status { text } => assert!(text.contains("stream idle timeout"), "the stale error stays visible: {text}"),
-            other => panic!("expected Status, got {other:?}"),
-        }
-        let no_reply = json!({
-            "event": "result",
-            "result": {"status": "ERROR", "response": "", "error": "Eligibility check failed: EOF"}
-        });
-        let evs = p.line(&no_reply.to_string());
-        assert!(matches!(evs[0], AgentEvent::Error { .. }), "an error with nothing delivered still fails the turn");
+    fn antigravity_refuses_extra_args_and_non_build_access() {
+        let with_args = BackendOptions { args: vec!["--dangerously-skip-permissions".into()], ..Default::default() };
+        assert!(Antigravity.validate_options(&with_args).is_err());
+        assert!(Antigravity.validate_options(&BackendOptions::default()).is_ok());
+        assert!(Antigravity.validate_access(Access::Build).is_ok());
+        assert!(Antigravity.validate_access(Access::CleanRoomBuild).is_err());
+        assert!(Antigravity.validate_access(Access::Question).is_err());
     }
 }

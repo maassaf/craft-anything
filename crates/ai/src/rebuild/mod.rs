@@ -1095,6 +1095,14 @@ impl Worker {
         *self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner) = kept_check::KeptChecks::from_saved(&progress, ws);
         let mut progress_available = true;
         let mut fingerprints = AppFingerprintCache::default();
+        // Validate adapter options and access mode before resetting unchanged_turns so a refused
+        // Clean room or invalid-options request never clears the retry budget.
+        if api.is_none() {
+            let adapter = opts.adapters.for_backend(&entry.config.model, &entry.options);
+            adapter.validate_options(&entry.options)?;
+            let access = if self.engine.session().clean_room() { crate::cli_agents::Access::CleanRoomBuild } else { crate::cli_agents::Access::Build };
+            adapter.validate_access(access)?;
+        }
         // Try again has no message. Only an explicit new request starts another attempt on
         // unchanged files; restarting the app or resuming a paused run keeps the saved count.
         if opts.message.as_deref().is_some_and(|m| !m.trim().is_empty()) {
