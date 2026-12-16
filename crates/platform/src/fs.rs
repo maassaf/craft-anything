@@ -69,6 +69,40 @@ pub fn open_lock_file(path: &Path, create: bool) -> Result<std::fs::File, ToolEr
     Ok(file)
 }
 
+/// An exclusive OS lock taken by [`lock_exclusive`]; released when dropped, or by the system when
+/// the process ends, however it ends.
+#[derive(Debug)]
+pub struct HeldLock {
+    _file: std::fs::File,
+}
+
+/// How long a waiter for [`lock_exclusive`] sleeps between tries.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// Take an exclusive OS lock on the lock file at `path` (created owner-only if missing, never
+/// through a link; its folder must exist), held until the returned guard is dropped. Another
+/// process or handle holding it is waited for at most `wait`, then this fails with a plain
+/// `TimedOut` error naming the file; `cancel` is checked between tries. Use it to make a
+/// read, change and replace of a file shared between processes one step.
+pub fn lock_exclusive(path: &Path, wait: std::time::Duration, cancel: Option<&crate::cancel::CancelToken>) -> Result<HeldLock, ToolError> {
+    let file = open_lock_file(path, true)?;
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(cancel) = cancel {
+            cancel.check()?;
+        }
+        match file.try_lock() {
+            Ok(()) => return Ok(HeldLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => std::thread::sleep(LOCK_POLL),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(ToolError::new(ErrorCode::TimedOut, format!("{} stayed locked by another program for {} s.", path.display(), wait.as_secs_f32()))
+                    .with_remediation("Another Craft Anything window, CLI or run is writing the same file. Try again in a moment; nothing was changed."));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(ToolError::io(path.display(), e)),
+        }
+    }
+}
+
 /// Chunk size for bounded file reads so growth stays predictable without a giant stack buffer.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -327,6 +361,26 @@ mod tests {
             std::os::unix::fs::symlink(&path, &link).unwrap();
             assert!(open_lock_file(&link, true).is_err());
         }
+    }
+
+    #[test]
+    fn an_exclusive_lock_waits_a_bounded_time_and_stops_when_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml.lock");
+        let other = open_lock_file(&path, true).unwrap();
+        other.try_lock().unwrap();
+        let started = std::time::Instant::now();
+        let e = lock_exclusive(&path, std::time::Duration::from_millis(50), None).unwrap_err();
+        assert_eq!(e.code, ErrorCode::TimedOut, "{e:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let cancel = crate::cancel::CancelToken::default();
+        cancel.cancel();
+        assert_eq!(lock_exclusive(&path, std::time::Duration::from_secs(60), Some(&cancel)).unwrap_err().code, ErrorCode::Cancelled);
+        drop(other);
+        let held = lock_exclusive(&path, std::time::Duration::ZERO, None).unwrap();
+        assert!(lock_exclusive(&path, std::time::Duration::ZERO, None).is_err(), "a second handle in one process is refused too");
+        drop(held);
+        lock_exclusive(&path, std::time::Duration::ZERO, None).unwrap();
     }
 
     #[test]

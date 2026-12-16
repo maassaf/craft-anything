@@ -217,7 +217,7 @@ pub struct RemovePluginParams {
     pub id: String,
 }
 
-fn save_settings(ctx: &mut Ctx<'_>, next: Settings) -> Result<String, ToolError> {
+fn save_settings(ctx: &mut Ctx<'_>, mut next: Settings) -> Result<String, ToolError> {
     let path = ctx.session.config_dir().join("config.toml");
     next.save_to(&path)?;
     ctx.session.settings = next;
@@ -636,12 +636,13 @@ pub fn with_setting(settings: &Settings, key: &str, value: Value) -> Result<Sett
     // Not part of the saved settings, so the round trip above drops them: keep this session's.
     next.engines.only_configured = settings.engines.only_configured;
     next.not_loaded.clone_from(&settings.not_loaded);
+    next.saved.clone_from(&settings.saved);
     Ok(next)
 }
 
 fn settings_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: SetParams = parse_params(params)?;
-    let next = with_setting(&ctx.session.settings, &p.key, p.value)?;
+    let mut next = with_setting(&ctx.session.settings, &p.key, p.value)?;
     let path = ctx.session.config_dir().join("config.toml");
     next.save_to(&path)?;
     ctx.session.settings = next;

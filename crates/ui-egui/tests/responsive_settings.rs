@@ -611,7 +611,7 @@ fn navigation_and_editing(mode: Mode) {
     // value's persisted representation under a temporary path; exit_settings covers the worker.
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    h.state().settings.save_to(&config).unwrap();
+    h.state().settings.clone().save_to(&config).unwrap();
     assert_eq!(craft_anything_engine::Settings::load_from(&config).theme, "studio-light");
     assert_eq!(h.get_by_label("Close").rect(), close, "content scrolling leaves Close in place");
     screenshot(&mut h, "en-small-2x-scrolled-theme");

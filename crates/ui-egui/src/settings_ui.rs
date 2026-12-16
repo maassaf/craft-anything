@@ -2089,7 +2089,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::create_dir(&path).unwrap(); // Something in config.toml's place that can't be read.
-        let standing_in = craft_anything_engine::Settings::load_from(&path);
+        let mut standing_in = craft_anything_engine::Settings::load_from(&path);
         let e = standing_in.save_to(&path).unwrap_err();
         let fix = e.remediation.clone().unwrap();
         let said = settings_not_saved(&e);

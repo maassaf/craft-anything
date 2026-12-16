@@ -220,6 +220,80 @@ pub struct Settings {
     /// saved, so code that rebuilds settings from their saved form carries it over.
     #[serde(skip)]
     pub not_loaded: Option<String>,
+    /// Not a setting: what these settings were read from config.toml as, or last saved as, so a
+    /// save writes only what changed since then over what is on disk ([`Settings::save_to`]).
+    #[serde(skip)]
+    pub saved: SavedView,
+}
+
+/// The saved form of a [`Settings`] when it was read or last saved: a save applies only the
+/// fields that differ from it to the file as it is then, so changes another process made to
+/// other fields meanwhile are kept. Empty (settings made in code) means the whole file is
+/// replaced. Two settings are equal whatever their views: it is where they came from, not what
+/// they say.
+#[derive(Debug, Clone, Default)]
+pub struct SavedView(Option<std::sync::Arc<toml::Table>>);
+
+impl PartialEq for SavedView {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl SavedView {
+    fn of(settings: &Settings) -> SavedView {
+        SavedView(toml::Table::try_from(settings).ok().map(std::sync::Arc::new))
+    }
+
+    /// Whether these are the same view (the same read or save), not just equal text.
+    fn same(&self, other: &SavedView) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// How long a save waits for another process's save of the same file to finish.
+const SAVE_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// The lock file every writer of `path` holds from reading it to replacing it: `config.toml.lock`.
+fn save_lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// The refusal for a file written by a newer build: an older one never replaces it.
+fn newer_on_disk(path: &Path, version: u32) -> ToolError {
+    ToolError::new(
+        ErrorCode::BadSettings,
+        format!("{} was written by a newer Craft Anything (version {version}), so this one doesn't change it.", path.display()),
+    )
+    .with_remediation("Update Craft Anything to change settings, or move config.toml aside to start fresh. Nothing was written.")
+}
+
+/// Apply to `onto` every key that `next` changed from `base`: tables key by key, anything else
+/// (values, lists) whole; a key `next` no longer has is removed.
+fn apply_changes(onto: &mut toml::Table, base: &toml::Table, next: &toml::Table) {
+    for key in base.keys() {
+        if !next.contains_key(key) {
+            onto.remove(key);
+        }
+    }
+    for (key, now) in next {
+        let was = base.get(key);
+        if was == Some(now) {
+            continue;
+        }
+        match (was, now, onto.get_mut(key)) {
+            (Some(toml::Value::Table(was)), toml::Value::Table(now), Some(toml::Value::Table(there))) => apply_changes(there, was, now),
+            _ => {
+                onto.insert(key.clone(), now.clone());
+            }
+        }
+    }
 }
 
 /// How builds are checked and when refining stops.
@@ -426,6 +500,7 @@ impl Default for Settings {
             plugins: crate::plugins::PluginSettings::default(),
             build: BuildSettings::default(),
             not_loaded: None,
+            saved: SavedView::default(),
         }
     }
 }
@@ -518,7 +593,9 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
         let reached = upgrade(&mut table, found, 0, SETTINGS_STEPS)?;
         table.insert("version".into(), toml::Value::Integer(reached.into()));
     }
-    table.try_into::<Settings>().map_err(|e| e.to_string())
+    let mut settings = table.try_into::<Settings>().map_err(|e| e.to_string())?;
+    settings.saved = SavedView::of(&settings);
+    Ok(settings)
 }
 
 static CONFIG_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -603,6 +680,12 @@ impl Settings {
         config_dir().join("config.toml")
     }
 
+    /// `settings` as what the file holds now (nothing there, or a file just set aside: defaults).
+    fn as_saved(mut settings: Settings) -> Settings {
+        settings.saved = SavedView::of(&settings);
+        settings
+    }
+
     /// The settings saved in `dir`'s config.toml now, as the next session started there would
     /// read them, without changing anything (a broken file isn't set aside): the defaults when
     /// there is none. `None` when it is there but can't be read or understood.
@@ -636,7 +719,7 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Only a path with nothing at it is a first start. A link with no target is the
                 // person's own, and saving defaults would put a file where it is.
-                let Some(why) = link_without_target(path) else { return Settings::default() };
+                let Some(why) = link_without_target(path) else { return Settings::as_saved(Settings::default()) };
                 log::warn!("{why}; using defaults, and changes won't be saved over it");
                 return Settings::standing_in(why);
             }
@@ -672,7 +755,7 @@ impl Settings {
         match set_aside(path) {
             Ok(kept) => {
                 log::warn!("{} is unreadable ({e}); using defaults and keeping it as {}", path.display(), kept.display());
-                Settings::default()
+                Settings::as_saved(Settings::default())
             }
             Err(io) => {
                 log::warn!("{} is unreadable ({e}) and couldn't be set aside ({io}); using defaults, and changes won't be saved over it", path.display());
@@ -709,6 +792,8 @@ impl Settings {
     pub fn defer_save_to(&self, path: &Path) -> Result<(), ToolError> {
         let mut pending = self.clone();
         pending.ai.clear();
+        // The sidecar is these edits whole, not changes to what it held before.
+        pending.saved = SavedView::default();
         pending.save_to(&path.with_extension("pending.toml"))
     }
 
@@ -733,6 +818,9 @@ impl Settings {
         };
         let bad_settings = |e: String| ToolError::new(ErrorCode::BadSettings, e);
         let mut pending = read_settings(&text).map_err(bad_settings)?;
+        // config.toml is read and replaced under its save lock, so a save by another process
+        // can't land between the two and be lost.
+        let _lock = craft_anything_platform::fs::lock_exclusive(&save_lock_path(path), SAVE_LOCK_WAIT, None)?;
         let current = match std::fs::read_to_string(path) {
             Ok(text) => read_settings(&text).map_err(bad_settings)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => match link_without_target(path) {
@@ -745,7 +833,9 @@ impl Settings {
             return Err(ToolError::new(ErrorCode::BadSettings, "Update Craft Anything to recover settings saved by a newer version."));
         }
         pending.ai = current.ai;
-        pending.save_to(path)?;
+        // The deferred edits replace the file whole, keeping only its AI table.
+        pending.saved = SavedView::default();
+        pending.save_locked(path)?;
         Self::discard_pending(path)
     }
 
@@ -755,34 +845,97 @@ impl Settings {
     /// not select an unrelated shared directory. Ancestors are not chmodded. A bare filename does
     /// not change the working directory's permissions. Directory preparation failure leaves any
     /// existing config file unchanged; directory creation/permission changes are not rolled back.
-    pub fn save_to(&self, path: &Path) -> Result<(), ToolError> {
+    ///
+    /// Every writer of config.toml (the app, the CLI and MCP `settings_set`, runs) goes through
+    /// here, and holds `config.toml.lock` from reading the file to replacing it: the file is read
+    /// again inside the lock and only the fields these settings changed since they were read or
+    /// last saved ([`Settings::saved`]) are applied to it, so two processes saving different
+    /// settings at once both keep theirs. A file written by a newer build is never replaced.
+    /// Waiting for another save is bounded ([`SAVE_LOCK_WAIT`]) and ends in an error.
+    pub fn save_to(&mut self, path: &Path) -> Result<(), ToolError> {
         self.save_to_with_dir_permissions(path, craft_anything_platform::fs::set_private_dir)
     }
 
-    fn save_to_with_dir_permissions(&self, path: &Path, set_private_dir: impl FnOnce(&Path) -> Result<(), ToolError>) -> Result<(), ToolError> {
-        if let Some(why) = &self.not_loaded {
-            return Err(ToolError::new(ErrorCode::BadSettings, format!("Settings weren't saved: {why}, so these are defaults standing in for it."))
-                .with_remediation("Nothing was written. Make that file readable or move it aside, then start Craft Anything again."));
-        }
-        if self.version > SETTINGS_VERSION {
-            return Err(ToolError::new(
-                ErrorCode::BadSettings,
-                format!("{} was written by a newer Craft Anything (version {}), so this one doesn't change it.", path.display(), self.version),
-            )
-            .with_remediation("Update Craft Anything to change settings, or move config.toml aside to start fresh. Nothing was written."));
-        }
-        let text = toml::to_string_pretty(self).map_err(|e| ToolError::new(ErrorCode::BadSettings, e.to_string()))?;
+    fn save_to_with_dir_permissions(&mut self, path: &Path, set_private_dir: impl FnOnce(&Path) -> Result<(), ToolError>) -> Result<(), ToolError> {
+        self.save_to_waiting(path, set_private_dir, SAVE_LOCK_WAIT)
+    }
+
+    /// [`Settings::save_to`], waiting at most `wait` for another save of `path` to finish.
+    fn save_to_waiting(&mut self, path: &Path, set_private_dir: impl FnOnce(&Path) -> Result<(), ToolError>, wait: Duration) -> Result<(), ToolError> {
+        self.check_savable(path)?;
         // `config.toml` can hold plugin headers and environment (API keys), so it is owner-only,
         // as is the folder that holds it (audit: craft-anything #2).
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| ToolError::io(dir.display(), e))?;
             set_private_dir(dir)?;
         }
-        craft_anything_platform::write_atomic_private(path, text.as_bytes())
+        let _lock = craft_anything_platform::fs::lock_exclusive(&save_lock_path(path), wait, None)?;
+        self.save_locked(path)
     }
 
-    pub fn save(&self) -> Result<(), ToolError> {
+    fn check_savable(&self, path: &Path) -> Result<(), ToolError> {
+        if let Some(why) = &self.not_loaded {
+            return Err(ToolError::new(ErrorCode::BadSettings, format!("Settings weren't saved: {why}, so these are defaults standing in for it."))
+                .with_remediation("Nothing was written. Make that file readable or move it aside, then start Craft Anything again."));
+        }
+        if self.version > SETTINGS_VERSION {
+            return Err(newer_on_disk(path, self.version));
+        }
+        Ok(())
+    }
+
+    /// The read, merge and replace of [`Settings::save_to`], with `path`'s save lock held.
+    fn save_locked(&mut self, path: &Path) -> Result<(), ToolError> {
+        self.check_savable(path)?;
+        let bad = |e: String| ToolError::new(ErrorCode::BadSettings, e);
+        let written = match (Self::on_disk_for_save(path)?, &self.saved.0) {
+            (Some(mut disk), Some(base)) => {
+                let next = toml::Table::try_from(&*self).map_err(|e| bad(e.to_string()))?;
+                apply_changes(&mut disk, base, &next);
+                disk.try_into::<Settings>().map_err(|e| bad(e.to_string()))?
+            }
+            _ => self.clone(),
+        };
+        let text = toml::to_string_pretty(&written).map_err(|e| bad(e.to_string()))?;
+        craft_anything_platform::write_atomic_private(path, text.as_bytes())?;
+        self.saved = SavedView::of(self);
+        Ok(())
+    }
+
+    /// What `path` holds now in saved form, read inside its save lock: `None` when there's
+    /// nothing to keep (no file, or one this build can't make sense of, replaced as before). A
+    /// newer build's file, one that can't be read, and a link with no target are refused.
+    fn on_disk_for_save(path: &Path) -> Result<Option<toml::Table>, ToolError> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return match link_without_target(path) {
+                    None => Ok(None),
+                    Some(why) => Err(ToolError::new(ErrorCode::BadSettings, format!("Settings weren't saved: {why}."))),
+                };
+            }
+            Err(e) => return Err(ToolError::io(path.display(), e)),
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let version =
+            toml::from_str::<toml::Table>(&text).ok().and_then(|t| t.get("version").and_then(toml::Value::as_integer)).and_then(|n| u32::try_from(n).ok());
+        if let Some(version) = version.filter(|v| *v > SETTINGS_VERSION) {
+            return Err(newer_on_disk(path, version));
+        }
+        Ok(std::str::from_utf8(&bytes).ok().and_then(|text| read_settings(text).ok()).and_then(|s| toml::Table::try_from(&s).ok()))
+    }
+
+    pub fn save(&mut self) -> Result<(), ToolError> {
         self.save_to(&Settings::path())
+    }
+
+    /// After `snapshot`, a copy of these settings taken when their saved view was `before`, was
+    /// saved without holding them: what it wrote now counts as saved here too, unless these
+    /// settings were saved again meanwhile (then their own newer view stays).
+    pub fn saved_by(&mut self, before: &SavedView, snapshot: &Settings) {
+        if self.saved.same(before) {
+            self.saved = snapshot.saved.clone();
+        }
     }
 
     pub fn engine_store_dir(&self) -> PathBuf {
@@ -1078,12 +1231,134 @@ adb = "/x/adb"
 default = "Claude Code"
 "#;
 
+    /// One of two processes saving config.toml at once (`saves_from_two_processes_keep_both`):
+    /// it loads the file, waits for the other to be ready, then saves its own field many times.
+    #[test]
+    fn settings_saver_child() {
+        let Ok(path) = std::env::var("CRAFT_TEST_SETTINGS_PATH") else { return };
+        let path = PathBuf::from(path);
+        let label = std::env::var("CRAFT_TEST_SETTINGS_LABEL").unwrap();
+        let mut s = Settings::load_from(&path);
+        assert!(s.not_loaded.is_none());
+        let dir = path.parent().unwrap();
+        std::fs::write(dir.join(format!("{label}.ready")), "").unwrap();
+        let started = std::time::Instant::now();
+        while !(dir.join("a.ready").exists() && dir.join("b.ready").exists()) {
+            assert!(started.elapsed() < Duration::from_secs(20), "the other process never started");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for i in 0..SAVES_PER_PROCESS {
+            match label.as_str() {
+                "a" => s.language = format!("a-{i}"),
+                _ => s.theme = format!("b-{i}"),
+            }
+            s.save_to(&path).unwrap();
+        }
+    }
+
+    const SAVES_PER_PROCESS: u32 = 40;
+
+    /// Two processes (the app and the CLI, say) saving different settings at the same time both
+    /// keep theirs: each save reads the file again under the lock and writes only what it changed.
+    #[test]
+    fn saves_from_two_processes_keep_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Settings::default().save_to(&path).unwrap();
+        let children: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|label| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    craft_anything_platform::Process::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "settings::tests::settings_saver_child", "--test-threads=1"])
+                        .env("CRAFT_TEST_SETTINGS_PATH", &path)
+                        .env("CRAFT_TEST_SETTINGS_LABEL", label)
+                        .timeout(Duration::from_secs(60))
+                        .stdout_cap(64 * 1024)
+                        .stderr_cap(64 * 1024)
+                        .run_checked()
+                })
+            })
+            .collect();
+        for child in children {
+            child.join().unwrap().unwrap();
+        }
+        let last = SAVES_PER_PROCESS - 1;
+        let saved = Settings::load_from(&path);
+        assert_eq!((saved.language.as_str(), saved.theme.as_str()), (format!("a-{last}").as_str(), format!("b-{last}").as_str()));
+    }
+
+    /// A newer build that saved after these settings were loaded keeps its file: an older build
+    /// refuses rather than writing an older version over it.
+    #[test]
+    fn a_newer_version_saved_meanwhile_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Settings::default().save_to(&path).unwrap();
+        let mut s = Settings::load_from(&path);
+        let newer = "version = 9\nlanguage = \"fr\"\nsomething_new = 1\n";
+        std::fs::write(&path, newer).unwrap();
+        s.language = "de".into();
+        let e = s.save_to(&path).unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadSettings);
+        assert!(e.message.contains("newer"), "{e:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    }
+
+    /// The app saves a copy of the session's settings without holding the session; once that copy
+    /// is saved, the session doesn't write its changes again over a later change from elsewhere.
+    #[test]
+    fn a_snapshot_saved_aside_counts_as_saved_for_the_settings_it_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Settings::default().save_to(&path).unwrap();
+        let mut session = Settings::load_from(&path);
+        session.language = "de".into();
+        let (mut snapshot, before) = (session.clone(), session.saved.clone());
+        snapshot.save_to(&path).unwrap();
+        session.saved_by(&before, &snapshot);
+        let mut other = Settings::load_from(&path);
+        other.language = "fr".into();
+        other.save_to(&path).unwrap();
+        session.theme = "studio".into();
+        session.save_to(&path).unwrap();
+        let saved = Settings::load_from(&path);
+        assert_eq!((saved.language.as_str(), saved.theme.as_str()), ("fr", "studio"));
+        // Saved again meanwhile: that newer view is kept, not the snapshot's.
+        let before = session.saved.clone();
+        session.save_to(&path).unwrap();
+        let newer = session.saved.clone();
+        session.saved_by(&before, &snapshot);
+        assert!(session.saved.same(&newer));
+    }
+
+    /// A save waits for another process's save only so long, then says so and writes nothing.
+    #[test]
+    fn a_save_waits_for_another_save_a_bounded_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Settings::default().save_to(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let other = craft_anything_platform::fs::lock_exclusive(&save_lock_path(&path), Duration::ZERO, None).unwrap();
+        let mut s = Settings::load_from(&path);
+        s.language = "de".into();
+        let started = std::time::Instant::now();
+        let e = s.save_to_waiting(&path, |_| Ok(()), Duration::from_millis(100)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::TimedOut, "{e:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+        drop(other);
+        s.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path).language, "de");
+    }
+
     #[test]
     fn configs_from_before_versions_load_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, CONFIG_V0).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert_eq!(s.version, SETTINGS_VERSION);
         assert_eq!((s.mode, s.theme.as_str(), s.first_run_done, s.auto_mode), (Mode::Experienced, "studio-light", true, false));
         assert!(s.deep_mode, "the old Ghidra switch becomes Deep mode");
@@ -1102,7 +1377,7 @@ default = "Claude Code"
         let path = dir.path().join("config.toml");
         let newer = format!("version = 9\nsomething_new = 3\n{CONFIG_V0}");
         std::fs::write(&path, &newer).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert_eq!((s.version, s.mode), (9, Mode::Experienced));
         let err = s.save_to(&path).unwrap_err();
         assert!(err.message.contains("newer") && err.remediation.is_some());
@@ -1110,7 +1385,7 @@ default = "Claude Code"
         // Newer and unreadable here: defaults, but the file stays where it is and isn't saved over.
         let unreadable = "version = 9\nmode = { kind = \"pro\" }\n";
         std::fs::write(&path, unreadable).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert_eq!(s, Settings { version: 9, ..Settings::default() });
         assert!(s.save_to(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
@@ -1141,7 +1416,7 @@ default = "Claude Code"
         let path = dir.path().join("config.toml");
         let old = b"previous settings";
         std::fs::write(&path, old).unwrap();
-        let changed = Settings { language: "de".into(), ..Settings::default() };
+        let mut changed = Settings { language: "de".into(), ..Settings::default() };
         let error = changed
             .save_to_with_dir_permissions(&path, |parent| {
                 assert_eq!(parent, dir.path());
@@ -1210,7 +1485,7 @@ default = "Claude Code"
         let path = dir.path().join("config.toml");
         let first: &[u8] = b"mode = \"experienced\"\ntheme = \"caf\xe9\"\n";
         std::fs::write(&path, first).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert_eq!(s, Settings::default(), "defaults that may be saved: the file is kept under another name");
         assert!(!path.exists());
         assert_eq!(std::fs::read(path.with_extension("toml.broken")).unwrap(), first, "every byte of it");
@@ -1225,7 +1500,7 @@ default = "Claude Code"
         // Not UTF-8, but plainly from a newer version: left where it is, like any newer file.
         let newer: &[u8] = b"version = 9\nmode = { kind = \"caf\xe9\" }\n";
         std::fs::write(&path, newer).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert_eq!(s, Settings { version: 9, ..Settings::default() });
         assert!(s.save_to(&path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), newer);
@@ -1246,7 +1521,7 @@ default = "Claude Code"
         assert_eq!(Settings { not_loaded: None, ..s.clone() }, Settings::default());
         let mut edited = s.clone();
         edited.language = "de".into();
-        for settings in [&s, &edited] {
+        for mut settings in [s.clone(), edited] {
             let err = settings.save_to(&path).unwrap_err();
             assert_eq!(err.code, ErrorCode::BadSettings);
             assert!(err.message.contains("couldn't be read") && err.remediation.is_some(), "{err:?}");
@@ -1273,7 +1548,7 @@ default = "Claude Code"
         let original = std::fs::read(&path).unwrap();
         // Held with no sharing: reading fails with a sharing violation, not "not found".
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert!(s.not_loaded.is_some(), "a held file isn't a missing file");
         drop(held);
         assert!(s.save_to(&path).is_err(), "readable again, but what's in memory is still only defaults");
@@ -1284,7 +1559,7 @@ default = "Claude Code"
         let garbled: &[u8] = b"mode = [[[ \xff";
         std::fs::write(&path, garbled).unwrap();
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert!(s.not_loaded.as_deref().is_some_and(|why| why.contains("couldn't be set aside")), "{:?}", s.not_loaded);
         drop(held);
         assert!(s.save_to(&path).is_err());
@@ -1305,7 +1580,7 @@ default = "Claude Code"
         if std::fs::read(&path).is_ok() {
             return; // Run as root: nothing is unreadable.
         }
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         let refused = s.save_to(&path);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(s.not_loaded.is_some() && refused.is_err());
@@ -1397,7 +1672,7 @@ default = "Claude Code"
         if std::fs::read(&path).is_ok() {
             return; // Run as root: nothing is unreadable.
         }
-        let s = Settings::load_waiting(&path, &[Duration::ZERO; 2], &mut |p| std::fs::read(p));
+        let mut s = Settings::load_waiting(&path, &[Duration::ZERO; 2], &mut |p| std::fs::read(p));
         assert!(s.not_loaded.is_some() && s.save_to(&path).is_err());
         assert!(pending.exists(), "kept for the next start");
         // Readable on the second try: the edits are merged, not left for an exit save to discard.
@@ -1424,7 +1699,7 @@ default = "Claude Code"
         }
         let garbled = "mode = [[[";
         std::fs::write(&path, garbled).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert!(s.not_loaded.as_deref().is_some_and(|why| why.contains("couldn't be set aside")), "{:?}", s.not_loaded);
         assert_eq!(s.save_to(&path).unwrap_err().code, ErrorCode::BadSettings);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), garbled);
@@ -1433,7 +1708,7 @@ default = "Claude Code"
         }
         // With a name free again it is set aside there, and settings can be saved.
         std::fs::remove_file(kept(7)).unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert_eq!(s, Settings::default());
         assert_eq!(std::fs::read_to_string(kept(7)).unwrap(), garbled);
         s.save_to(&path).unwrap();
@@ -1459,6 +1734,8 @@ default = "Claude Code"
         }
         let mut current = Settings::default();
         current.ai.insert("model".into(), "latest".into());
+        // The loop left a newer build's file, which no save replaces: start from none.
+        std::fs::remove_file(&path).unwrap();
         current.save_to(&path).unwrap();
         let original = std::fs::read_to_string(&path).unwrap();
         for invalid in ["mode = [[[", "version = 999\n"] {
@@ -1508,10 +1785,10 @@ default = "Claude Code"
         assert!(old.build.spending_limit().is_some(), "a config from before the setting gets a limit");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let off = crate::tools::setup_tools::with_setting(&Settings::default(), "build.spending_limit_usd", serde_json::Value::Null).unwrap();
+        let mut off = crate::tools::setup_tools::with_setting(&Settings::default(), "build.spending_limit_usd", serde_json::Value::Null).unwrap();
         off.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path).build.spending_limit(), None, "no limit is kept");
-        let raised = crate::tools::setup_tools::with_setting(&off, "build.spending_limit_usd", serde_json::json!(25)).unwrap();
+        let mut raised = crate::tools::setup_tools::with_setting(&off, "build.spending_limit_usd", serde_json::json!(25)).unwrap();
         raised.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path).build.spending_limit(), Some(25.0));
         let odd: Settings = toml::from_str("[build]\nspending_limit_usd = -3.0\n").unwrap();
@@ -1595,7 +1872,7 @@ default = "Claude Code"
             return;
         }
         made.unwrap();
-        let s = Settings::load_from(&path);
+        let mut s = Settings::load_from(&path);
         assert!(s.not_loaded.as_deref().is_some_and(|why| why.contains("is a link to") && why.ends_with("which isn't there")), "{:?}", s.not_loaded);
         assert_eq!(Settings { not_loaded: None, ..s.clone() }, Settings::default());
         assert_eq!(s.save_to(&path).unwrap_err().code, ErrorCode::BadSettings);

@@ -889,6 +889,12 @@ can hold shutdown behind a tool for hours. Try it once; if busy, durably defer o
 and recover them at startup against the latest committed AI table, rather than racing a live writer.
 After a successful full exit save, discard an older deferred snapshot so startup cannot replay it
 over the newer app settings.
+Across processes no session guard helps: the app, the CLI and runs each saved their whole copy of
+config.toml, so two saves at once lost one, and an older build could replace a newer version
+(#2812). Every save now holds `config.toml.lock` from reading to replacing, reads the file again
+inside it and writes only what its copy changed since it was read or saved (`Settings::saved`), so
+the app's worker can let the session go before waiting on it. A file other programs write is
+merged under an OS lock, never replaced from a copy read earlier.
 
 **Preflight checked a different transport.** An explicit OpenCode selection bypassed ACP, but
 builder preflight still checked ACP's helper and the native adapter never supplied the MCP server.

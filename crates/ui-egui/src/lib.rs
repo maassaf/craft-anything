@@ -1112,6 +1112,9 @@ impl CraftApp {
             }
             // The `ai` table belongs to the ai crate (it edits it in the session); keep its copy.
             self.settings.ai = s.settings.ai.clone();
+            // What the session last saved stays its own, so the next save writes only what
+            // changed since then over the file (another process may have changed the rest).
+            self.settings.saved = s.settings.saved.clone();
             s.settings = self.settings.clone();
             drop(s);
             self.settings_dirty = false;
@@ -1130,11 +1133,16 @@ impl CraftApp {
         let engine = self.engine.clone();
         // What's in the session when it runs, so the newest settings are the ones written.
         self.saving = Some(self.jobs.spawn("Save settings", false, move |_| {
-            // Keep the guard through the write so a model-selection save cannot be overtaken
-            // by an older settings snapshot. This runs on the worker, never the UI thread.
-            let session = engine.session();
-            session.label("Save settings");
-            session.settings.save().map_err(|e| settings_ui::settings_not_saved(&e))?;
+            // The session is let go before saving: the save may wait (a bounded time) for another
+            // process's save of config.toml. An older snapshot can't undo a later model selection:
+            // a save writes only the fields this copy changed since it was last saved.
+            let (mut snapshot, before) = {
+                let session = engine.session();
+                session.label("Save settings");
+                (session.settings.clone(), session.settings.saved.clone())
+            };
+            snapshot.save().map_err(|e| settings_ui::settings_not_saved(&e))?;
+            engine.session().settings.saved_by(&before, &snapshot);
             Ok(Done::Nothing)
         }));
     }
@@ -2980,15 +2988,17 @@ impl eframe::App for CraftApp {
         craft_anything_engine::tools::deep::stop_analyses(std::time::Duration::from_secs(12));
         // A change not written yet (or one being written as the window closed) is written now.
         if self.persist && (self.settings_dirty || self.save_due.is_some() || self.saving.is_some()) {
-            let saved = if let Some(mut session) = self.engine.try_session() {
+            let snapshot = self.engine.try_session().map(|mut session| {
                 session.label("Save settings on exit");
                 // AI changes belong to the session; keep the app's other pending edits.
                 self.settings.ai = session.settings.ai.clone();
+                self.settings.saved = session.settings.saved.clone();
                 session.settings = self.settings.clone();
-                session.settings.save().is_ok()
-            } else {
-                false
-            };
+                session.settings.clone()
+            });
+            // Saved after the session is let go: the save may wait (a bounded time) for another
+            // process's save of config.toml, and nothing else should wait behind that.
+            let saved = snapshot.is_some_and(|mut s| s.save().is_ok());
             if saved {
                 // This full save supersedes any deferred edits left by a failed recovery.
                 if let Err(e) = Settings::discard_pending(&Settings::path()) {
