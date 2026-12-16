@@ -1545,3 +1545,10 @@ Stop Ghidra's analysis	หยุดการวิเคราะห์ของ
 
 # Saved-builder notice: English until native-speaker review.
 The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.	The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.
+Capture a screen state	บันทึกสถานะหน้าจอ
+Crashes of an app	การแครชของแอป
+Press keys	กดปุ่ม
+Read the screen's controls	อ่านตัวควบคุมบนหน้าจอ
+Type text	พิมพ์ข้อความ
+Map an app's screens	ทำแผนผังหน้าจอของแอป
+Walk through an app's screens	ไล่ดูหน้าจอของแอป

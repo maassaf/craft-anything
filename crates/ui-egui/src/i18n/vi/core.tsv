@@ -1545,3 +1545,10 @@ Stop Ghidra's analysis	Dừng phân tích của Ghidra
 
 # Saved-builder notice: English until native-speaker review.
 The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.	The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.
+Capture a screen state	Chụp một trạng thái màn hình
+Crashes of an app	Các sự cố của một ứng dụng
+Press keys	Nhấn phím
+Read the screen's controls	Đọc các điều khiển trên màn hình
+Type text	Nhập văn bản
+Map an app's screens	Lập bản đồ các màn hình của một ứng dụng
+Walk through an app's screens	Đi qua các màn hình của một ứng dụng
