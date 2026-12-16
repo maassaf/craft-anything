@@ -898,6 +898,67 @@ fn a_project_page_changes_its_build_limits_through_their_tools() {
     assert_eq!(saved(&root).command_limit_minutes, Some(30));
 }
 
+/// R5.3: a remote builder whose agent can be asked says the limit holds it; one that can't be
+/// asked keeps the old warning. The answer itself is read at the next build.
+#[test]
+fn a_project_page_says_which_remote_builders_the_limit_can_hold() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    for (name, model) in [("Claude Code", "claude-code"), ("Codex", "codex")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
+        ws.set_person(|m| m.builder = Some(name.into())).unwrap();
+        let mut h = harness_sized(egui::vec2(1280.0, 1400.0), move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.backends = vec![BackendConfig {
+                name: name.into(),
+                kind: BackendKind::AgentCli,
+                model: model.into(),
+                base_url: None,
+                ssh_host: Some("box".into()),
+                enabled: true,
+            }];
+            a.open_workspace(ws);
+            a
+        });
+        h.run_steps(2);
+        let note = format!(
+            "{name} runs on another computer over SSH. When a build starts, Craft Anything asks it what it is billed to: if it uses an API key, its reported spending counts against this limit (checked between the builder's turns, so one turn may go over; an agent that takes a budget cap also stops itself at what is left). Builds on a plan don't count."
+        );
+        assert!(h.query_by_label(&note).is_some(), "a remote {name} build is checked at the start");
+    }
+}
+
+/// R5.3: a remote builder whose adapter cannot read billing keeps the old warning, so the page
+/// never promises a limit it cannot hold.
+#[test]
+fn a_project_page_keeps_the_warning_for_a_remote_builder_that_cannot_be_asked() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
+    ws.set_person(|m| m.builder = Some("Gemini CLI".into())).unwrap();
+    let mut h = harness_sized(egui::vec2(1280.0, 1400.0), move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.backends = vec![BackendConfig {
+            name: "Gemini CLI".into(),
+            kind: BackendKind::AgentCli,
+            model: "gemini-cli".into(),
+            base_url: None,
+            ssh_host: Some("box".into()),
+            enabled: true,
+        }];
+        a.open_workspace(ws);
+        a
+    });
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(
+            "Gemini CLI runs on another computer over SSH, where Craft Anything can't ask whether it uses an API key, so this limit doesn't hold its builds."
+        )
+        .is_some(),
+        "an adapter with no remote billing check keeps the warning"
+    );
+}
+
 #[test]
 fn an_engine_download_shows_in_the_title_bar_on_every_screen() {
     use craft_anything_engines::game::Builder;
@@ -3245,6 +3306,9 @@ fn settings_controls_change_builds_art_and_studying() {
     h.run_steps(2);
     assert_eq!(h.state().settings.build.picture_good_enough, Some(80.0));
     h.get_by_label("Budget for a new project");
+    h.get_by_label(
+        "A build stops and asks once API keys were billed this much for it. Only builds billed to an API key count. A coding agent on an API key is checked between its turns, so one turn may go over. When a build starts, Craft Anything asks an agent over SSH what it is billed to: if it uses an API key, its reported spending counts against this limit (an agent that takes a budget cap also stops itself at what is left); where Craft Anything can't ask whether it uses an API key or can't read the answer, this limit doesn't hold its builds. Each project keeps its own once created.",
+    );
     h.get_by_label("Plugins").click();
     h.run_steps(2);
     h.get_by_label("No plugins yet.");

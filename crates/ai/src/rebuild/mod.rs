@@ -739,8 +739,13 @@ const USAGE_FLUSH: Duration = Duration::from_secs(60);
 const LEAVING_REFRESH_WAIT: Duration = Duration::from_secs(2);
 
 /// Said when a coding agent on an API key that takes no cap of its own starts a build (R5.3).
-/// Said when a coding agent runs over SSH on a project with a spending limit (R5.3).
-const REMOTE_UNHELD: &str = "This builder runs on another computer over SSH, where Craft Anything doesn't check whether it uses an API key, so this project's spending limit doesn't hold it.";
+/// Said when a coding agent runs over SSH on a project with a spending limit and this adapter
+/// can't ask what it is billed to (R5.3).
+const REMOTE_UNHELD: &str = "This builder runs on another computer over SSH, where Craft Anything can't ask whether it uses an API key, so this project's spending limit doesn't hold it.";
+
+/// Said when the adapter can ask, but the remote agent's answer was unreadable (R5.3). The build
+/// goes on as before rather than guessing that a key isn't billed.
+const REMOTE_UNCHECKED: &str = "This builder runs on another computer over SSH. Craft Anything asked what it is billed to but couldn't find out, so this project's spending limit doesn't hold this build.";
 
 const BETWEEN_TURNS: &str = "This builder uses an API key, so what it reports spending counts against this project's spending limit. It is checked between the builder's turns, so one turn may go over the limit.";
 
@@ -1115,6 +1120,20 @@ impl Worker {
                 // The settings check may be slow (one ssh read), so it follows the run's stop.
                 let stop = crate::model::Stop::for_tool(self.stop.clone());
                 adapter.check_remote_options(&entry.options, host, &stop)?;
+                // Ask that computer's agent what it is billed to, so a key-billed run is held to
+                // the project's spending limit as a local one is (R5.3). No answer leaves the
+                // build as it was: it runs and the feed says the limit doesn't hold it.
+                let program = crate::cli_agents::program_of(&entry.config, &entry.options)?;
+                let sign_in = adapter.remote_sign_in(host, &program, &entry.options, Some(&self.stop));
+                // Claude Code reports a signed-out account the same way locally, and the local
+                // build refuses before any work. Codex may be using another provider's key,
+                // which `login status` can't see, so its signed-out answer doesn't block.
+                if let Some(e) =
+                    sign_in.as_ref().and_then(|s| remote_signed_out_error(&entry.config.model, host, &program, &entry.options, adapter.as_ref(), s))
+                {
+                    return Err(e);
+                }
+                agent_billing = sign_in.and_then(|s| s.billing);
             } else {
                 crate::cli_agents::check_builder_tools(adapter.as_ref(), &entry.config.model, &entry.options, &ws.root, &self.stop)?;
                 let program = crate::cli_agents::program_of(&entry.config, &entry.options)?;
@@ -1171,9 +1190,12 @@ impl Worker {
                 self.emit(RunEvent::Agent(AgentEvent::Status { text: BETWEEN_TURNS.into() }));
             }
         }
-        // An agent on another computer isn't asked what it is billed to: said, not promised.
-        if api.is_none() && remote && ws.manifest.build_budget().is_some() {
-            self.emit(RunEvent::Agent(AgentEvent::Status { text: REMOTE_UNHELD.into() }));
+        // A spending limit can't hold a remote agent whose billing stayed unknown. Say which kind
+        // of unknown it is: an adapter that never asks, or a check that couldn't read the answer.
+        let billing_known = matches!(agent_billing, Some(crate::Billing::ApiKey | crate::Billing::Subscription));
+        if api.is_none() && remote && ws.manifest.build_budget().is_some() && !billing_known {
+            let checked = opts.adapters.for_backend(&entry.config.model, &entry.options).remote_billing_check();
+            self.emit(RunEvent::Agent(AgentEvent::Status { text: if checked { REMOTE_UNCHECKED } else { REMOTE_UNHELD }.into() }));
         }
         self.tell_limits(ws, &entry.config)?;
         let api_resumed = api.as_ref().is_some_and(crate::agent::ApiConversation::resumed);
@@ -2458,6 +2480,24 @@ fn no_files_yet(ws: &Workspace) -> String {
 fn not_signed_in(agent: &str, before: bool) -> String {
     let who = crate::cli_agents::display_for(agent);
     if before { format!("{who}'s sign-in on this computer has expired or was signed out.") } else { format!("{who} isn't signed in on this computer.") }
+}
+
+/// The error a remote sign-in check gives when it finds the agent signed out and that stops the
+/// build, as it does locally. Codex can use another provider's key, which `login status` doesn't
+/// see, so its signed-out answer leaves the run's own error instead.
+fn remote_signed_out_error(
+    agent: &str,
+    host: &str,
+    program: &str,
+    options: &crate::BackendOptions,
+    adapter: &dyn crate::cli_agents::AgentAdapter,
+    status: &crate::SignIn,
+) -> Option<ToolError> {
+    if status.signed_in || !adapter.remote_signed_out_blocks() {
+        return None;
+    }
+    let fix = adapter.remote_sign_in_fix(host, program, options).unwrap_or_else(|| format!("Sign in on {host}, then start the build again."));
+    Some(ToolError::new(ErrorCode::BadSettings, format!("{} isn't signed in on {host}.", crate::cli_agents::display_for(agent))).with_remediation(fix))
 }
 
 /// Largest builder session the project keeps a copy of.

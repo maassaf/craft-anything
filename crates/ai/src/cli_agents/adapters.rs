@@ -255,6 +255,28 @@ pub trait AgentAdapter: Send + Sync {
     fn sign_in(&self, program: &str) -> Option<crate::billing::SignIn> {
         self.signed_in(program).map(crate::billing::SignIn::bare)
     }
+    /// What its sign-in check says on an SSH host, when this adapter can ask the agent there
+    /// (R5.3). `None`: it can't ask, or the answer was unreadable, so what the run is billed to
+    /// stays unknown; the build goes on as before.
+    fn remote_sign_in(&self, _host: &str, _program: &str, _options: &BackendOptions, _stop: Option<&CancelToken>) -> Option<crate::billing::SignIn> {
+        None
+    }
+    /// Whether [`remote_sign_in`](AgentAdapter::remote_sign_in) can ask this agent on another
+    /// computer. The project page says which builds a spending limit holds from this.
+    fn remote_billing_check(&self) -> bool {
+        false
+    }
+    /// Whether a remote sign-in check that finds the agent signed out stops the build before it
+    /// starts, as the local check does. An agent that may be using another provider's key (Codex)
+    /// leaves that to the run, since its status check can't see that provider.
+    fn remote_signed_out_blocks(&self) -> bool {
+        false
+    }
+    /// The plain-words fix for a remote sign-in that failed, when this adapter can name one.
+    /// `options` are the backend's saved options, so the fix can use the same folder the run will.
+    fn remote_sign_in_fix(&self, _host: &str, _program: &str, _options: &BackendOptions) -> Option<String> {
+        None
+    }
     /// The plain-words fix when sign-in preflight or ACP startup fails. Login stays in the CLI.
     fn sign_in_fix(&self) -> Option<String> {
         None
@@ -759,6 +781,35 @@ impl AgentAdapter for ClaudeCode {
         status
     }
 
+    /// The same check on the computer the build runs on (R5.3): a remote builder on an API key must
+    /// count against the project's spending limit too. The chosen folder travels with it, since
+    /// Claude Code keeps its sign-in there.
+    fn remote_sign_in(&self, host: &str, program: &str, options: &BackendOptions, stop: Option<&CancelToken>) -> Option<crate::billing::SignIn> {
+        let env = remote_folder_env(self.folder_var(), options);
+        let line = super::remote_command(program, vec!["auth".to_string(), "status".to_string(), "--json".to_string()], &env);
+        let out = ssh_run(host, &line, Duration::from_secs(15), stop).ok()?;
+        claude_sign_in_from_output(&out)
+    }
+
+    fn remote_billing_check(&self) -> bool {
+        true
+    }
+
+    fn remote_signed_out_blocks(&self) -> bool {
+        true
+    }
+
+    fn remote_sign_in_fix(&self, host: &str, program: &str, options: &BackendOptions) -> Option<String> {
+        let env = remote_folder_env(self.folder_var(), options);
+        let remote = if env.is_empty() {
+            format!("{} auth login", crate::ssh::shell_quote(program))
+        } else {
+            super::remote_command(program, vec!["auth".to_string(), "login".to_string()], &env)
+        };
+        let ssh = format!("ssh {} -- {}", crate::ssh::shell_quote(host), crate::ssh::shell_quote(&remote));
+        Some(format!("Sign in on {host} by running `{ssh}`, then start the build again."))
+    }
+
     /// The account its `.claude.json` names (`oauthAccount`), kept there while the sign-in itself
     /// is in the system's keychain. In a chosen folder the file is inside it; with its usual
     /// `~/.claude`, it's beside it in the home folder.
@@ -989,10 +1040,23 @@ impl AgentAdapter for Codex {
             return None;
         }
         let out = Process::new(program).args(["login", "status"]).timeout(Duration::from_secs(10)).stdout_cap(16 * 1024).run().ok()?;
-        let (stdout, stderr) = (out.stdout_text(), out.stderr_text());
-        let signed_in = codex_login_status(out.success, &stdout, &stderr)?;
-        let billing = signed_in.then(|| crate::billing::codex_billing(&format!("{stdout}\n{stderr}"))).flatten();
-        Some(crate::billing::SignIn { signed_in, billing, account: None })
+        codex_sign_in_from_output(&out)
+    }
+
+    /// The same check on the computer the build runs on (R5.3). Codex has no folder option, and
+    /// `login status` reports the plan or key that computer uses. Its config is read first: with
+    /// another provider configured, that status doesn't describe this build's billing (#2490).
+    fn remote_sign_in(&self, host: &str, program: &str, _options: &BackendOptions, stop: Option<&CancelToken>) -> Option<crate::billing::SignIn> {
+        if !codex_remote_uses_openai(host, stop)? {
+            return None;
+        }
+        let line = super::remote_command(program, vec!["login".to_string(), "status".to_string()], &[]);
+        let out = ssh_run(host, &line, Duration::from_secs(15), stop).ok()?;
+        codex_sign_in_from_output(&out)
+    }
+
+    fn remote_billing_check(&self) -> bool {
+        true
     }
 
     fn sign_in_fix(&self) -> Option<String> {
@@ -1206,18 +1270,38 @@ fn codex_models(json: &str) -> Vec<String> {
     c.models.into_iter().map(|m| m.slug).collect()
 }
 
+/// Whether Codex on an SSH host is set up for OpenAI, from the same `config.toml` the local check
+/// reads (`$CODEX_HOME`, else `~/.codex`). `None`: the file's answer couldn't be read, so billing
+/// stays unknown. The file may hold keys; it is parsed and dropped, never logged.
+fn codex_remote_uses_openai(host: &str, stop: Option<&CancelToken>) -> Option<bool> {
+    const CONFIG_LINE: &str = "f=\"${CODEX_HOME:-$HOME/.codex}/config.toml\"; if [ -f \"$f\" ]; then cat \"$f\" || exit 1; else exit 0; fi";
+    let out = ssh_run(host, CONFIG_LINE, Duration::from_secs(10), stop).ok()?;
+    if !out.success || out.stdout_truncated {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    codex_provider_is_openai(&text)
+}
+
 /// Whether the `config.toml` in Codex's home (`$CODEX_HOME`, else `~/.codex`) picks another provider.
 fn codex_has_another_provider() -> bool {
     let home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex")));
     home.and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok()).is_some_and(|c| codex_uses_another_provider(&c))
 }
 
+/// Whether Codex's `config.toml` is set up for OpenAI, in the profile it selects or at its top
+/// level. `None`: the config isn't valid TOML, so its provider can't be determined.
+fn codex_provider_is_openai(config: &str) -> Option<bool> {
+    let doc = config.parse::<toml::Table>().ok()?;
+    let profile = doc.get("profile").and_then(toml::Value::as_str).and_then(|p| doc.get("profiles")?.get(p)?.get("model_provider"));
+    let provider = profile.or_else(|| doc.get("model_provider")).and_then(toml::Value::as_str);
+    Some(provider.is_none_or(|p| p == "openai"))
+}
+
 /// Whether Codex's `config.toml` picks a model provider other than OpenAI, in the profile it
 /// selects or at its top level.
 fn codex_uses_another_provider(config: &str) -> bool {
-    let Ok(doc) = config.parse::<toml::Table>() else { return false };
-    let profile = doc.get("profile").and_then(toml::Value::as_str).and_then(|p| doc.get("profiles")?.get(p)?.get("model_provider"));
-    profile.or_else(|| doc.get("model_provider")).and_then(toml::Value::as_str).is_some_and(|p| p != "openai")
+    codex_provider_is_openai(config) == Some(false)
 }
 
 /// Unknown output (including future CLI formats) is not a claim that the account is connected.
@@ -1334,6 +1418,39 @@ impl AgentAdapter for GeminiCli {
         }
         out
     }
+}
+
+/// The environment a remote sign-in check needs: the folder the agent keeps its sign-in in, when
+/// it has one, so the check reads the same account the build will use.
+pub(super) fn remote_folder_env(folder_var: Option<&'static str>, options: &BackendOptions) -> Vec<(&'static str, String)> {
+    folder_var.zip(options.config_dir_text()).map(|(var, dir)| (var, dir.to_string())).into_iter().collect()
+}
+
+/// Claude Code's `auth status --json` on an SSH host. The answer is the first JSON object printed:
+/// a warning or banner before it (as on Windows) doesn't make an account unknown (#1830).
+fn claude_sign_in_from_output(out: &craft_anything_platform::process::Output) -> Option<crate::billing::SignIn> {
+    let text = out.stdout_text();
+    let Some(json) = first_json_object(&text) else {
+        log::debug!("remote claude auth status: no JSON object in {} bytes on stdout", text.len());
+        return None;
+    };
+    let v: Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(e) => {
+            log::debug!("remote claude auth status: its JSON didn't parse: {e}");
+            return None;
+        }
+    };
+    crate::billing::claude_sign_in(&v)
+}
+
+/// Codex's `login status` on an SSH host, read like the local one: a plan or an API key from what
+/// it printed, and nothing inferred from the exit code alone.
+fn codex_sign_in_from_output(out: &craft_anything_platform::process::Output) -> Option<crate::billing::SignIn> {
+    let (stdout, stderr) = (out.stdout_text(), out.stderr_text());
+    let signed_in = codex_login_status(out.success, &stdout, &stderr)?;
+    let billing = signed_in.then(|| crate::billing::codex_billing(&format!("{stdout}\n{stderr}"))).flatten();
+    Some(crate::billing::SignIn { signed_in, billing, account: None })
 }
 
 /// One `ssh` run for a remote set-up step. Never interactive (`BatchMode`, stdin closed).
@@ -1486,8 +1603,103 @@ mod codex_model_tests {
 }
 
 #[cfg(test)]
+mod remote_billing_tests {
+    use super::{AgentAdapters, BackendOptions, claude_sign_in_from_output, codex_sign_in_from_output, remote_folder_env};
+    use crate::Billing;
+    use craft_anything_platform::process::Output;
+
+    fn status(success: bool, stdout: &str, stderr: &str) -> Output {
+        Output { code: success.then_some(0), success, stdout: stdout.as_bytes().to_vec(), stderr: stderr.as_bytes().to_vec(), ..Default::default() }
+    }
+
+    /// R5.3: a remote Claude Code on an API key or a plan is read from the same status as a local
+    /// one, even after a warning before the JSON (#1830).
+    #[test]
+    fn a_remote_claude_status_keeps_the_plan_or_key_and_account() {
+        let key = status(
+            true,
+            "(node:1) Warning: self-signed certificate\n{\"loggedIn\":true,\"authMethod\":\"api_key\",\"apiProvider\":\"firstParty\",\"orgName\":\"Org\"}\n",
+            "",
+        );
+        let found = claude_sign_in_from_output(&key).expect("a status");
+        assert_eq!((found.signed_in, found.billing), (true, Some(Billing::ApiKey)));
+
+        let plan =
+            status(true, r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","email":"someone@example.com"}"#, "");
+        let found = claude_sign_in_from_output(&plan).expect("a status");
+        assert_eq!((found.billing, found.account.as_deref()), (Some(Billing::Subscription), Some("someone@example.com")));
+    }
+
+    /// A remote answer that isn't there or can't be read leaves billing unknown: the build goes on,
+    /// and the feed says the limit doesn't hold it rather than counting it as a key or a plan.
+    #[test]
+    fn an_unreadable_remote_claude_status_stays_unknown() {
+        assert_eq!(claude_sign_in_from_output(&status(false, "", "ssh: connect to host box: refused")), None);
+        assert_eq!(claude_sign_in_from_output(&status(true, "no JSON here", "")), None);
+        assert_eq!(claude_sign_in_from_output(&status(true, r#"{"loggedIn":"#, "")), None);
+        assert_eq!(claude_sign_in_from_output(&status(true, r#"{"loggedIn":false}"#, "")).map(|s| s.signed_in), Some(false));
+    }
+
+    /// R5.3: Codex's remote `login status` names a plan or a key from either stream, like the local
+    /// one; a refusal without those words stays unknown.
+    #[test]
+    fn a_remote_codex_status_reads_a_plan_or_key_from_either_stream() {
+        let key = status(true, "Logged in using an API key\n", "");
+        assert_eq!(codex_sign_in_from_output(&key).and_then(|s| s.billing), Some(Billing::ApiKey));
+        let plan = status(true, "", "Logged in using ChatGPT\n");
+        assert_eq!(codex_sign_in_from_output(&plan).and_then(|s| s.billing), Some(Billing::Subscription));
+        let out = status(false, "", "Not logged in\n");
+        assert_eq!(codex_sign_in_from_output(&out).map(|s| s.signed_in), Some(false));
+        assert_eq!(codex_sign_in_from_output(&status(false, "", "could not read credentials\n")), None);
+    }
+
+    /// A signed-out remote Claude Code stops the build before it starts, as locally; Codex may be
+    /// using another provider's key, which its status doesn't know, so it leaves that to the run.
+    #[test]
+    fn a_remote_signed_out_claude_build_is_refused_but_codex_is_not() {
+        let adapters = AgentAdapters::built_in();
+        assert!(adapters.for_agent("claude-code").remote_signed_out_blocks());
+        assert!(!adapters.for_agent("codex").remote_signed_out_blocks());
+        let options = BackendOptions::default();
+        let fix = adapters.for_agent("claude-code").remote_sign_in_fix("box", "claude", &options).expect("a remote sign-in fix");
+        assert!(fix.contains("ssh box -- 'claude auth login'"), "{fix}");
+
+        let folder = BackendOptions { config_dir: Some("~/accounts/work".into()), ..Default::default() };
+        let fix = adapters.for_agent("claude-code").remote_sign_in_fix("box", "claude", &folder).expect("a remote sign-in fix");
+        assert!(
+            fix.contains("ssh box -- 'env CLAUDE_CONFIG_DIR=\"$HOME\"/accounts/work claude auth login'"),
+            "the chosen folder is used and the remote command is quoted for the local shell: {fix}"
+        );
+
+        let spaced = BackendOptions::default();
+        let fix = adapters.for_agent("claude-code").remote_sign_in_fix("box", "/opt/my claude", &spaced).expect("a remote sign-in fix");
+        assert!(fix.contains(&crate::ssh::shell_quote("/opt/my claude")), "a path with spaces stays one word: {fix}");
+    }
+
+    /// The remote check puts the program and the chosen folder through the shared shell quoting,
+    /// so a saved path or folder that contains spaces, quotes or `;` stays one word on the host.
+    #[test]
+    fn a_remote_check_quotes_a_hostile_program_and_folder() {
+        let program = "claude'; touch /tmp/pwned; '";
+        let folder = "a b'; touch /tmp/other; '";
+        let line = super::super::remote_command(program, vec!["auth".into(), "status".into()], &[("CLAUDE_CONFIG_DIR", folder.into())]);
+        assert!(line.contains(&crate::ssh::shell_quote(&format!("CLAUDE_CONFIG_DIR={folder}"))), "{line}");
+        assert!(line.contains(&crate::ssh::shell_quote(program)), "{line}");
+    }
+
+    /// Claude Code's chosen folder travels to the remote check, because its sign-in lives there.
+    #[test]
+    fn a_remote_claude_check_carries_the_chosen_folder() {
+        let options = BackendOptions { config_dir: Some("~/accounts/work".into()), ..Default::default() };
+        assert_eq!(remote_folder_env(Some("CLAUDE_CONFIG_DIR"), &options), [("CLAUDE_CONFIG_DIR", "~/accounts/work".to_string())]);
+        assert!(remote_folder_env(Some("CLAUDE_CONFIG_DIR"), &BackendOptions::default()).is_empty());
+        assert!(remote_folder_env(None, &options).is_empty(), "an adapter with no folder setting gets no variable");
+    }
+}
+
+#[cfg(test)]
 mod codex_login_tests {
-    use super::{codex_login_status, codex_uses_another_provider};
+    use super::{codex_login_status, codex_provider_is_openai, codex_uses_another_provider};
 
     /// #2490: a Codex set up with another provider reads as signed out to `codex login status`.
     #[test]
@@ -1500,6 +1712,12 @@ mod codex_login_tests {
         let profiles = "model_provider = \"proxy\"\nprofile = \"work\"\n[profiles.work]\nmodel_provider = \"openai\"\n";
         assert!(!codex_uses_another_provider(profiles), "the selected profile's provider wins");
         assert!(codex_uses_another_provider("profile = \"local\"\n[profiles.local]\nmodel_provider = \"ollama\"\n"));
+        // The remote check needs the same answer, but an unreadable config is unknown rather than
+        // silently OpenAI.
+        assert_eq!(codex_provider_is_openai(""), Some(true), "no provider setting is OpenAI's default");
+        assert_eq!(codex_provider_is_openai(other), Some(false));
+        assert_eq!(codex_provider_is_openai("model_provider = [\n"), None);
+        assert_eq!(codex_provider_is_openai("model_provider = \"openai\"\n"), Some(true));
     }
 
     #[test]

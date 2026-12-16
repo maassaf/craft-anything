@@ -1407,11 +1407,19 @@ fn limits_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     // Only what Craft Anything's own builder is billed on a key counts (the check's own rule).
     let not_counted = |b: &craft_anything_ai::BackendConfig| match craft_anything_ai::billing_of(b) {
         craft_anything_ai::Billing::ApiKey => None,
-        // Over SSH, what the agent is billed to isn't checked, so the limit doesn't hold it (R5.3).
-        craft_anything_ai::Billing::AgentSignIn if b.ssh_host.as_deref().is_some_and(|h| !h.trim().is_empty()) => Some(trf(
-            "{builder} runs on another computer over SSH, where Craft Anything doesn't check whether it uses an API key, so this limit doesn't hold its builds.",
-            &[("builder", &b.name)],
-        )),
+        // Over SSH, the limit holds only when the agent's own check can say what it is billed to
+        // (R5.3); the wording says which of the two cases this builder is.
+        craft_anything_ai::Billing::AgentSignIn if b.ssh_host.as_deref().is_some_and(|h| !h.trim().is_empty()) => {
+            let checked = craft_anything_ai::cli_agents::adapter_for(&b.model).remote_billing_check();
+            Some(trf(
+                if checked {
+                    "{builder} runs on another computer over SSH. When a build starts, Craft Anything asks it what it is billed to: if it uses an API key, its reported spending counts against this limit (checked between the builder's turns, so one turn may go over; an agent that takes a budget cap also stops itself at what is left). Builds on a plan don't count."
+                } else {
+                    "{builder} runs on another computer over SSH, where Craft Anything can't ask whether it uses an API key, so this limit doesn't hold its builds."
+                },
+                &[("builder", &b.name)],
+            ))
+        }
         craft_anything_ai::Billing::AgentSignIn => Some(trf(
             "If {builder} uses an API key, the spending it reports counts against this limit. It is checked between the builder's turns, so one turn may go over the limit; Claude Code also stops itself at what is left. Builds on a plan don't count.",
             &[("builder", &b.name)],
