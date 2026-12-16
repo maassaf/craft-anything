@@ -283,10 +283,12 @@ Installers and executables are code-signed. The portable zip keeps its settings 
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `craft-anything-<ver>-macos-universal.dmg` | Signed and notarized |
-| Command-line tool, universal | `craft-anything-cli-<ver>-macos-universal.zip` | Signed and notarized; needs an online check, so prefer the copy inside the app (below) |
+| App, Apple silicon or Intel | `craft-anything-<ver>-macos-<arch>.dmg` | Signed and notarized |
+| Command-line tool, Apple silicon or Intel | `craft-anything-cli-<ver>-macos-<arch>.zip` | Signed and notarized; needs an online check, so prefer the copy inside the app (below) |
 
 Versions after 0.2.0 include the command-line tool in the app, so builds don't need the separate
 zip. To use the command line, link to the copy inside the app. It is covered by the app's own
@@ -310,11 +312,12 @@ notarization with it, so macOS has to look it up online). A download from the te
 checked this way, so use this instead:
 
 ```sh
-ver=0.2.0   # change this to the version you want
-curl -fLO "https://github.com/storytold/craft-anything/releases/download/v$ver/craft-anything-cli-$ver-macos-universal.zip"
-ditto -x -k "craft-anything-cli-$ver-macos-universal.zip" .
+ver=0.2.0   # release version
+arch=universal   # for a split release use aarch64 (Apple silicon) or x86_64 (Intel)
+curl -fLO "https://github.com/storytold/craft-anything/releases/download/v$ver/craft-anything-cli-$ver-macos-$arch.zip"
+ditto -x -k "craft-anything-cli-$ver-macos-$arch.zip" .
 mkdir -p ~/.local/bin
-mv "craft-anything-cli-$ver-macos-universal/craft-anything-cli" ~/.local/bin/
+mv "craft-anything-cli-$ver-macos-$arch/craft-anything-cli" ~/.local/bin/
 ~/.local/bin/craft-anything-cli --version
 ```
 
@@ -331,9 +334,9 @@ yourself, run these in Terminal (replace `<ver>` with the version and the paths 
 
 ```sh
 # The disk image: "accepted" and "source=Notarized Developer ID" mean it passed
-spctl --assess --type open --context context:primary-signature -v "craft-anything-<ver>-macos-universal.dmg"
+spctl --assess --type open --context context:primary-signature -v "craft-anything-<ver>-macos-<arch>.dmg"
 # The notarization ticket is attached: prints "The validate action worked!"
-xcrun stapler validate "craft-anything-<ver>-macos-universal.dmg"
+xcrun stapler validate "craft-anything-<ver>-macos-<arch>.dmg"
 
 # The app, after you open the disk image: the signature must verify
 codesign --verify --deep --strict --verbose=2 "/Volumes/<disk image name>/Craft Anything.app"
