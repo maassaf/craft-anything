@@ -106,6 +106,15 @@ pub const PROVIDERS: &[Provider] = &[
         default_model: "anthropic/claude-opus-5-5",
         catalog_id: "requesty",
     },
+    Provider {
+        name: "Morse",
+        kind: BackendKind::OpenaiCompatible,
+        base_url: "https://inference.trymorse.ai/v1",
+        key_env: "MORSE_API_KEY",
+        alt_key_env: None,
+        default_model: "z-ai/glm-5.3-flash-uncensored",
+        catalog_id: "morse",
+    },
 ];
 
 impl Provider {
@@ -280,6 +289,18 @@ mod tests {
         assert!(of_base("http://router.requesty.ai/v1").is_none());
         assert!(of_base("https://router.requesty.ai.example.test/v1").is_none());
         let found = env_key_with("https://router.requesty.ai/v1", |name| (name == "REQUESTY_API_KEY").then(|| "k".to_string()));
+        assert_eq!(found.as_deref(), Some("k"));
+    }
+
+    /// Morse's key goes to its own host only, not to a look-alike or a plain-HTTP address.
+    #[test]
+    fn morse_key_goes_to_its_own_host_only() {
+        let p = of_base("https://inference.trymorse.ai/v1").expect("Morse row");
+        assert_eq!(p.name, "Morse");
+        assert_eq!(p.key_env, "MORSE_API_KEY");
+        assert!(of_base("http://inference.trymorse.ai/v1").is_none());
+        assert!(of_base("https://inference.trymorse.ai.example.test/v1").is_none());
+        let found = env_key_with("https://inference.trymorse.ai/v1", |name| (name == "MORSE_API_KEY").then(|| "k".to_string()));
         assert_eq!(found.as_deref(), Some("k"));
     }
 }
