@@ -1,0 +1,59 @@
+{
+  "id": "craft-anything",
+  "name": "Craft Anything",
+  "upgradeCode": "8F69A8B5-4384-479B-B3FF-93C5374BCA51",
+  "sources": [
+    "craft-anything.wxs"
+  ],
+  "icon": "assets/app-icon/craft-anything.ico",
+  "localization": [
+    "craft-anything.en-us.wxl"
+  ],
+  "extensions": [
+    "UI",
+    "Util"
+  ],
+  "payloads": [
+    "craft-anything-cli.exe",
+    "craft-anything.exe"
+  ],
+  "registry": [
+    [
+      "-1",
+      "Software\\Classes\\Applications\\craft-anything.exe",
+      "FriendlyAppName",
+      "Craft Anything"
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\craft-anything.exe\\shell\\open\\command",
+      "",
+      "\"[#CraftAnythingExe]\" \"%1\""
+    ],
+    [
+      "-1",
+      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\craft-anything.exe",
+      "",
+      "[#CraftAnythingExe]"
+    ],
+    [
+      "-1",
+      "Software\\Craft Anything",
+      "InstallDir",
+      "[INSTALLFOLDER]"
+    ],
+    [
+      "-1",
+      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\craft-anything-cli.exe",
+      "",
+      "[#CraftAnythingCliExe]"
+    ]
+  ],
+  "mode": "dualScope",
+  "skipsLicencePage": true,
+  "wixVariables": {
+    "HasCli": "1",
+    "BannerBmp": "@bitmap 493x58",
+    "DialogBmp": "@bitmap 493x312"
+  }
+}

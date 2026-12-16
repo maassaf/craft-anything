@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Produces, in $env:DIST (default: dist/release):
-    craft-anything-<version>-windows-<arch>.msi            per-machine installer (WiX v5)
+    craft-anything-<version>-windows-<arch>.msi            per-user or per-machine installer (WiX v5)
     craft-anything-<version>-windows-<arch>-portable.zip   craft-anything.exe (+ craft-anything-cli.exe), portable.txt and the licences
 
   craft-anything-cli.exe is built and shipped once apps/craft-anything-cli exists in the workspace.

@@ -7,12 +7,14 @@
       -culture en-US -loc craft-anything.en-us.wxl -d Version=1.2.3 -d DisplayVersion=1.2.3-rc.1
       -d BinDir=... -d IconPath=... -d BannerBmp=... -d DialogBmp=... -d HasCli=1 -o out.msi
 
-  Per-machine install with a setup wizard that names the version: Welcome, install folder
-  (Program Files\Craft Anything by default, remembered for upgrades), Ready, a progress page, and a
-  Finish page with a ticked "Launch Craft Anything" box. Installs a Start Menu shortcut and an
+  Installs for one person (no administrator needed) or for everyone on the computer, as the other
+  ArtCraft apps do (install-policy.wxi, checked against install-policy.json): the wizard asks who it is
+  for, then the install folder (%LOCALAPPDATA%\Programs\ArtCraft\Craft Anything or
+  Program Files\ArtCraft\Craft Anything by default; an update keeps the existing copy's folder and
+  scope), Ready, a progress page, and a Finish page with a ticked "Launch Craft Anything" box. Installs a Start Menu shortcut and an
   App Paths entry (Win+R "craft-anything"), plus craft-anything-cli when HasCli=1. No file types are
   claimed: Craft Anything opens anything, so it never takes over another app's default.
-  `msiexec /qn` still installs silently.
+  `msiexec /qn` installs silently for the current user; add ALLUSERS=1 for everyone.
 
   UpgradeCode is fixed for Craft Anything forever (generated once; never reuse another app's).
 -->
@@ -23,20 +25,16 @@
       Manufacturer="Learning Machines LLC"
       Version="$(var.Version)"
       UpgradeCode="8F69A8B5-4384-479B-B3FF-93C5374BCA51"
-      Scope="perMachine"
+      Scope="perUserOrMachine"
       Compressed="yes"
       Language="1033">
     <SummaryInformation Description="Craft Anything: find out how any software works" Manufacturer="Learning Machines LLC" />
+    <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
     <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
          (MSI versions are numeric, so 1.2.3-rc.1 and 1.2.3-rc.2 are both 1.2.3). -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
         DowngradeErrorMessage="A newer version of Craft Anything is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-
-    <!-- This package writes HKLM and installs into Program Files. Refuse a per-user
-         context before files or registry entries are written; allow existing product maintenance. -->
-    <Launch Condition="Installed OR ALLUSERS = 1"
-        Message="Craft Anything must be installed for all users. Run the installer as an administrator with ALLUSERS=1." />
 
     <!-- MSI caches this icon using its Id as the filename. Advertised shortcuts to an
          .exe need an .exe icon identifier (ICE50), even when the source is an ICO. -->
@@ -47,14 +45,11 @@
     <Property Id="ARPHELPLINK" Value="https://discord.gg/artcraft" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="Craft Anything" />
+      <Directory Id="CraftSuiteFolder" Name="ArtCraft">
+        <Directory Id="INSTALLFOLDER" Name="Craft Anything" />
+      </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
-
-    <!-- An upgrade installs where the user put the previous version (written by CraftAnythingApp). -->
-    <Property Id="INSTALLFOLDER">
-      <RegistrySearch Id="PreviousInstallFolder" Root="HKLM" Key="Software\Craft Anything" Name="InstallDir" Type="raw" />
-    </Property>
 
     <Feature Id="Main" Title="Craft Anything" Level="1">
       <ComponentGroupRef Id="CraftAnythingFiles" />
@@ -96,17 +91,17 @@
         </File>
 
         <!-- The "Open with" app list (any file) and the Run dialog (Win+R "craft-anything"). -->
-        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craft-anything.exe" Name="FriendlyAppName" Value="Craft Anything" Type="string" />
-        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craft-anything.exe\shell\open\command" Value="&quot;[#CraftAnythingExe]&quot; &quot;%1&quot;" Type="string" />
-        <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\craft-anything.exe" Value="[#CraftAnythingExe]" Type="string" />
-        <RegistryValue Root="HKLM" Key="Software\Craft Anything" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\craft-anything.exe" Name="FriendlyAppName" Value="Craft Anything" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\craft-anything.exe\shell\open\command" Value="&quot;[#CraftAnythingExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\craft-anything.exe" Value="[#CraftAnythingExe]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Craft Anything" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
       </Component>
 
 <?if $(var.HasCli) = 1 ?>
       <Component Id="CraftAnythingCli">
         <File Id="CraftAnythingCliExe" Source="$(var.BinDir)\craft-anything-cli.exe" KeyPath="yes" />
         <!-- Win+R "craft-anything-cli" and process-search by App Paths. -->
-        <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\craft-anything-cli.exe" Value="[#CraftAnythingCliExe]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\craft-anything-cli.exe" Value="[#CraftAnythingCliExe]" Type="string" />
       </Component>
 <?endif?>
     </ComponentGroup>
