@@ -867,7 +867,7 @@ mod tests {
         let e = engine_with("prog.elf", &elf());
         let d = call(&e, "native_function_study", json!({"function": "main"}));
         let addr = d["result"]["function"]["entry"].as_str().unwrap().to_string();
-        let _ = call_val(&e, "native_comment_write", json!({"address": addr, "comment": "the start"}));
+        call_val(&e, "native_comment_write", json!({"address": addr, "comment": "the start"})).unwrap();
         let ctx = call_val(&e, "native_address_show", json!({"address": addr})).unwrap();
         assert!(ctx["result"]["address"].as_str().is_some());
         assert!(ctx["result"]["name"]["state"].is_string());

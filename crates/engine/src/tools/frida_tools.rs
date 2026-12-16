@@ -216,7 +216,7 @@ fn new_id(prefix: &str) -> String {
 // ------------------------------------------------------------------------------------------------
 // Params
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RemoteSpec {
     /// host[:port] of a frida-server.
@@ -229,6 +229,18 @@ struct RemoteSpec {
     origin: Option<String>,
     #[serde(default)]
     keepalive_interval: Option<u32>,
+}
+
+impl std::fmt::Debug for RemoteSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteSpec")
+            .field("address", &self.address)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("certificate", &self.certificate)
+            .field("origin", &self.origin)
+            .field("keepalive_interval", &self.keepalive_interval)
+            .finish()
+    }
 }
 
 impl RemoteSpec {

@@ -106,7 +106,13 @@ fn core_report_write(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     // Cited records a large project left on disk still resolve from the project store.
     let known: std::collections::BTreeSet<String> = records.iter().map(|e| e.id.clone()).collect();
     let missing: std::collections::BTreeSet<&String> = inv.findings.iter().flat_map(|f| &f.evidence_ids).filter(|id| !known.contains(*id)).collect();
-    records.extend(missing.into_iter().filter_map(|id| ctx.session.resolve_evidence(id).ok()));
+    records.extend(missing.into_iter().filter_map(|id| match ctx.session.resolve_evidence(id) {
+        Ok(ev) => Some(ev),
+        Err(e) => {
+            log::warn!("cited evidence {id} didn't resolve: {}", e.message);
+            None
+        }
+    }));
     let unknowns: Vec<Unknown> = ctx.session.unknowns().cloned().collect();
     let mut targets: Vec<String> = ctx.session.targets().map(|t| format!("{} ({})", t.target.name, t.target.kind.plain())).collect();
     if targets.is_empty() {

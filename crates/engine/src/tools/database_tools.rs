@@ -382,7 +382,7 @@ mod tests {
         let e = Engine::new(crate::testing::session());
         // Active target path.
         let p = temp_file("app.db", &fx::simple_db());
-        let _ = e.call("core_target_open", json!({"path": p.to_string_lossy()}), crate::CallOptions::new(crate::Caller::Cli));
+        e.call("core_target_open", json!({"path": p.to_string_lossy()}), crate::CallOptions::new(crate::Caller::Cli)).unwrap();
         let v = call(&e, "db_sqlite_show", json!({}));
         assert_eq!(v["result"]["tables"][0]["name"], "items");
 

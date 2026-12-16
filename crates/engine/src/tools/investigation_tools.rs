@@ -249,7 +249,11 @@ pub(crate) fn refresh(session: &mut Session) {
     {
         return;
     }
-    cache(session, serde_json::from_slice(&bytes).unwrap_or_default());
+    let state = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!("investigation state failed to parse, starting empty (error kind: {:?})", e.classify());
+        Investigation::default()
+    });
+    cache(session, state);
     if let Some(slot) = session.ext.get::<Slot>() {
         slot.lock().unwrap_or_else(PoisonError::into_inner).loaded = Some(loaded);
     }
@@ -262,7 +266,20 @@ fn dir(session: &Session) -> Option<PathBuf> {
 /// The current investigation state (from the project when one is open, else the session).
 pub fn load(session: &Session) -> Investigation {
     if let Some(d) = dir(session) {
-        return std::fs::read(d.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let path = d.join("state.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("investigation state could not be read (error kind: {:?})", e.kind());
+                }
+                return Investigation::default();
+            }
+        };
+        return serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            log::warn!("investigation state failed to parse, starting empty (error kind: {:?})", e.classify());
+            Investigation::default()
+        });
     }
     cached(session)
 }
@@ -758,6 +775,52 @@ mod tests {
 
     fn call(e: &Engine, id: &str, p: serde_json::Value) -> Result<serde_json::Value, craft_anything_evidence::ToolError> {
         e.call(id, p, CallOptions::new(Caller::Agent)).map(|o| o.to_json())
+    }
+
+    static WARNINGS: craft_anything_platform::sync::Mutex<Vec<String>> = craft_anything_platform::sync::Mutex::new(Vec::new());
+
+    struct Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            if record.level() <= log::Level::Warn {
+                WARNINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn unreadable_state_warnings_omit_paths_and_saved_content() {
+        static LOGGER: Capture = Capture;
+        let _ = log::set_logger(&LOGGER);
+        log::set_max_level(log::LevelFilter::Warn);
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = crate::Session::isolated(directory.path());
+        let project = Project::create(&directory.path().join("path-marker-7f3a.cany"), "Test", Purpose::Education).unwrap();
+        let state = project.root.join("investigation/state.json");
+        session.project = Some(project);
+        let check = |session: &mut crate::Session| {
+            WARNINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            assert_eq!(super::load(session), super::Investigation::default());
+            super::refresh(session);
+            let warnings = WARNINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            assert!(warnings.iter().any(|w| w.contains("investigation state")), "{warnings:?}");
+            for w in &warnings {
+                assert!(!w.contains("path-marker-7f3a") && !w.contains("content-marker-91c2") && !w.contains(std::path::MAIN_SEPARATOR_STR), "{w}");
+            }
+        };
+        // Parse failure: a data error whose serde message would echo the saved string.
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, br#""content-marker-91c2""#).unwrap();
+        check(&mut session);
+        // Read failure other than NotFound: the state path is a directory.
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        check(&mut session);
     }
 
     #[test]
