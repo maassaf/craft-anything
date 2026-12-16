@@ -771,6 +771,80 @@ pub struct ProjectUsage {
     /// The highest build attempt id given out. A new run's tally takes the next one, so a live
     /// tally can be told apart from an older attempt even when their figures happen to match.
     pub last_attempt: u64,
+    /// The plan's usage limits as the coding agent of the last recorded turn reported them (#941).
+    /// `None` until a turn is recorded. It is a snapshot replaced by later turns, not a count, so
+    /// an older build that drops it when it saves loses nothing the next turn doesn't bring back;
+    /// the format version stays the same for that reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanUsage>,
+}
+
+/// What a coding agent said about its plan's usage limits, read from what it already reports
+/// during a run (Claude Code's `rate_limit_event`); nothing is asked of any service for it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanUsage {
+    /// The backend whose turns these limits are from.
+    pub agent: String,
+    /// One entry per limit window, as last reported. Empty means this agent hasn't reported any
+    /// in this project: either it never does, or its plan has no such limits.
+    pub windows: Vec<LimitWindow>,
+    /// When the agent last reported a window, in Unix seconds.
+    pub reported_at: Option<u64>,
+}
+
+/// One usage-limit window of a plan, such as the 5-hour session limit or the weekly limit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LimitWindow {
+    /// The agent's own name for the window (`five_hour`, `seven_day`, `seven_day_opus`…).
+    pub window: String,
+    pub status: LimitStatus,
+    /// The fraction of the window used, 0 to 1; it can pass 1 when use runs past the cap. Absent
+    /// when the agent said only the window's status.
+    pub used: Option<f64>,
+    /// When the window starts again, in Unix seconds.
+    pub resets_at: Option<u64>,
+}
+
+/// Where a limit window stands, as the agent said it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitStatus {
+    Allowed,
+    /// Past the agent's warning threshold, still allowed.
+    Warning,
+    /// Used up: turns are refused until it resets.
+    Rejected,
+    /// A status this build doesn't know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// The most windows kept for one agent; real plans have a handful. Readers of an agent's report
+/// return no more than this, so one report always fits.
+pub const MAX_LIMIT_WINDOWS: usize = 8;
+
+impl PlanUsage {
+    /// Take one turn of `agent`: the windows it reported (`reported`, possibly none) at `now`
+    /// (Unix seconds). Agents report a window only when it changes, so a turn of the same agent
+    /// that reports nothing keeps what it said before; a turn of another agent starts over, since
+    /// the earlier figures are another plan's.
+    pub fn record(previous: Option<PlanUsage>, agent: &str, reported: &[LimitWindow], now: u64) -> PlanUsage {
+        let mut plan = previous.filter(|p| p.agent == agent).unwrap_or_else(|| PlanUsage { agent: agent.to_string(), ..PlanUsage::default() });
+        for w in reported {
+            if let Some(known) = plan.windows.iter_mut().find(|k| k.window == w.window) {
+                *known = w.clone();
+            } else if plan.windows.len() < MAX_LIMIT_WINDOWS {
+                plan.windows.push(w.clone());
+            }
+        }
+        if !reported.is_empty() {
+            plan.reported_at = Some(now);
+        }
+        plan
+    }
 }
 
 /// What one build run's agent turns (the builder's and any extractor's) used, for the line beside
@@ -2875,6 +2949,39 @@ mod tests {
         assert!(ProjectUsage::read(root).known().is_some_and(|u| u.restarted && u.work_ms == 9));
         assert!(ProjectUsage::update(root, |u| u.work_ms = 0).is_err());
         assert_eq!(std::fs::read_to_string(root.join(USAGE_FILE)).unwrap(), newer, "left as it was");
+    }
+
+    /// #941: agents report a limit window only when it changes, so a quiet turn of the same agent
+    /// keeps what was known; another agent's turn starts over, since those figures were another
+    /// plan's; a window reported again replaces its old figures.
+    #[test]
+    fn plan_limits_carry_over_quiet_turns_of_the_same_agent_only() {
+        let w = |window: &str, used: f64| LimitWindow { window: window.into(), status: LimitStatus::Allowed, used: Some(used), resets_at: None };
+        let first = PlanUsage::record(None, "Claude Code", &[w("five_hour", 0.2), w("seven_day", 0.1)], 100);
+        let quiet = PlanUsage::record(Some(first.clone()), "Claude Code", &[], 200);
+        assert_eq!(quiet, first, "a turn that reports nothing keeps the figures and when they were said");
+        let moved = PlanUsage::record(Some(quiet), "Claude Code", &[w("five_hour", 0.6)], 300);
+        assert_eq!(moved.windows, [w("five_hour", 0.6), w("seven_day", 0.1)]);
+        assert_eq!(moved.reported_at, Some(300));
+        let other = PlanUsage::record(Some(moved), "Codex", &[], 400);
+        assert_eq!((other.agent.as_str(), other.windows.len(), other.reported_at), ("Codex", 0, None));
+    }
+
+    /// A usage.json from before #941 has no `plan`, and one with it survives being saved again.
+    #[test]
+    fn a_usage_record_keeps_its_plan_limits_and_reads_without_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(USAGE_FILE), br#"{"version":2,"work_ms":7}"#).unwrap();
+        assert_eq!(ProjectUsage::read(dir.path()).known().unwrap().plan, None);
+        let window = LimitWindow { window: "seven_day".into(), status: LimitStatus::Rejected, used: Some(1.0), resets_at: Some(9) };
+        ProjectUsage::update(dir.path(), |u| u.plan = Some(PlanUsage::record(None, "Claude Code", std::slice::from_ref(&window), 5))).unwrap();
+        ProjectUsage::update(dir.path(), |u| u.work_ms += 1).unwrap();
+        let plan = ProjectUsage::read(dir.path()).known().unwrap().plan.unwrap();
+        assert_eq!(plan.windows, [window]);
+        // A status a later agent adds is unknown here, not a failure to read the record.
+        std::fs::write(dir.path().join(USAGE_FILE), br#"{"version":2,"plan":{"agent":"a","windows":[{"window":"x","status":"paused"}]}}"#).unwrap();
+        let plan = ProjectUsage::read(dir.path()).known().unwrap().plan.unwrap();
+        assert_eq!(plan.windows[0].status, LimitStatus::Unknown);
     }
 
     /// A build turn and a question can save their cost together: neither may overwrite the other.

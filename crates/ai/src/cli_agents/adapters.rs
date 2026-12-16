@@ -474,6 +474,61 @@ fn session_full(v: &Value) -> bool {
     v.get("result").and_then(Value::as_str).is_some_and(|r| r.trim().starts_with(SESSION_FULL))
 }
 
+/// The limit windows in a Claude Code `rate_limit_info`. Its shape was read from Claude Code
+/// 2.1.332's own message schema: `status` (`allowed`, `allowed_warning`, `rejected`), and optional
+/// `rateLimitType`, `utilization` (fraction used) and `resetsAt` (Unix seconds) for the window it
+/// names; `unifiedWindows` (marked internal there) may add the other windows as
+/// `{utilization, resetsAt, status?}`. Every field is optional here and one of the wrong type is
+/// left out, so a newer or older Claude Code gives what it can and never fails the turn. A window
+/// needs a name (an empty one is left out in both places), and at most
+/// [`MAX_LIMIT_WINDOWS`](craft_anything_engine::workspace::MAX_LIMIT_WINDOWS) are returned, the
+/// top-level one first, since the event is about it.
+pub(crate) fn claude_limit_windows(info: &Value) -> Vec<craft_anything_engine::workspace::LimitWindow> {
+    use craft_anything_engine::workspace::{LimitStatus, LimitWindow, MAX_LIMIT_WINDOWS};
+    // Window names are Claude Code's identifiers; anything longer isn't one.
+    const MAX_NAME: usize = 64;
+    let named = |name: &str| !name.is_empty() && name.len() <= MAX_NAME;
+    let status = |v: &Value| match v.get("status").and_then(Value::as_str) {
+        Some("allowed") => LimitStatus::Allowed,
+        Some("allowed_warning") => LimitStatus::Warning,
+        Some("rejected") => LimitStatus::Rejected,
+        _ => LimitStatus::Unknown,
+    };
+    let window = |name: &str, v: &Value| LimitWindow {
+        window: name.to_string(),
+        status: status(v),
+        used: v.get("utilization").and_then(Value::as_f64).filter(|u| u.is_finite() && *u >= 0.0),
+        resets_at: v.get("resetsAt").and_then(Value::as_u64),
+    };
+    let mut out: Vec<LimitWindow> = Vec::new();
+    if let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) {
+        for (name, v) in windows.iter().filter(|(name, v)| named(name) && v.is_object()).take(MAX_LIMIT_WINDOWS) {
+            out.push(window(name, v));
+        }
+    }
+    // The top level is the window the event is about, with the status the server sent for it.
+    // Like its figures, a status it doesn't give (missing, of the wrong type or unknown here)
+    // leaves the one `unifiedWindows` gave.
+    if let Some(name) = info.get("rateLimitType").and_then(Value::as_str).filter(|n| named(n)) {
+        let top = window(name, info);
+        match out.iter_mut().find(|w| w.window == name) {
+            Some(known) => {
+                if top.status != LimitStatus::Unknown {
+                    known.status = top.status;
+                }
+                known.used = top.used.or(known.used);
+                known.resets_at = top.resets_at.or(known.resets_at);
+            }
+            None => {
+                // It goes first and is always kept: the last unified window gives way for it.
+                out.insert(0, top);
+                out.truncate(MAX_LIMIT_WINDOWS);
+            }
+        }
+    }
+    out
+}
+
 /// Claude Code in headless mode (flags checked against `claude --help`).
 #[derive(Default)]
 pub struct ClaudeCode {
@@ -616,6 +671,10 @@ impl AgentAdapter for ClaudeCode {
                 if info.and_then(|i| i.get("status")).and_then(Value::as_str) == Some("rejected") {
                     let kind = info.and_then(|i| i.get("rateLimitType")).and_then(Value::as_str).unwrap_or_default().to_string();
                     p.plan_limit = Some((kind, info.and_then(|i| i.get("resetsAt")).and_then(Value::as_u64)));
+                }
+                let windows = info.map(claude_limit_windows).unwrap_or_default();
+                if !windows.is_empty() {
+                    out.push(AgentEvent::PlanUsage { windows });
                 }
             }
             "assistant" => {

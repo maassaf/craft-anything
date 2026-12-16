@@ -146,6 +146,20 @@ the engine store
 a standard install folder
 an unpacked copy
 Ghidra {version}: {path}, from {source}.
+{agent} hasn't reported its plan's usage limits, so they can't be shown.
+Reported by {agent} {ago} ago.
+5-hour limit
+Weekly limit
+Weekly limit (Opus)
+Weekly limit (Sonnet)
+Extra usage
+Limit ({id})
+Used up
+{n}% used
+Near the limit
+Within the limit
+{used}, resets in {when}
+{used} before it reset
 Some searches didn't finish, so something may be missing: {searches}.
 coding agents other than OpenCode
 the server at {address}

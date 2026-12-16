@@ -1876,6 +1876,30 @@ fn steps(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool {
             if let Some(usage) = u.tokens() {
                 widgets::stat_row(ui, "Tokens", &usage).on_hover_text(tip());
             }
+            // The plan's limits as the builder last reported them (#941), from memory like the rest.
+            let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let faint = |ui: &mut Ui, text: &str| {
+                ui.add(
+                    egui::Label::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap(),
+                )
+            };
+            match u.limits(now_s) {
+                Some(crate::usage::PlanLimits::Rows { rows, reported }) => {
+                    for row in &rows {
+                        let shown = widgets::stat_row(ui, &row.label, &row.value);
+                        if let Some(when) = &reported {
+                            shown.on_hover_text(when);
+                        }
+                    }
+                    if let Some(when) = &reported {
+                        faint(ui, when);
+                    }
+                }
+                Some(crate::usage::PlanLimits::NotReported(words)) => {
+                    faint(ui, &words);
+                }
+                None => {}
+            }
             // Said where it can be fixed: until then no run adds to the record.
             if u.unreadable {
                 ui.add(

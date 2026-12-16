@@ -224,6 +224,8 @@ impl Activity {
             RunEvent::Agent(a) => match a {
                 // The raw stream's own text (#547): not a line of the activity log.
                 AgentEvent::TextDelta { .. } | AgentEvent::Raw { .. } => {}
+                // Shown with the project's usage (#941), not as a line of the log.
+                AgentEvent::PlanUsage { .. } => {}
                 AgentEvent::Status { .. } | AgentEvent::Output { .. } => new.extend(agent_line(a)),
                 AgentEvent::PlanUpdated { .. } => new.push((LineKind::Note, "Updated its checklist".into())),
                 AgentEvent::ToolStarted { tool, .. } if tool == "TodoWrite" => new.push((LineKind::Note, "Updated its checklist".into())),

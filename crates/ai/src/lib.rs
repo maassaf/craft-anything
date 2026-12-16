@@ -490,6 +490,11 @@ pub enum AgentEvent {
         title: String,
         explanation: String,
     },
+    /// The agent reported where its plan's usage limits stand (Claude Code sends this when they
+    /// change). Each entry replaces what was known of its window.
+    PlanUsage {
+        windows: Vec<craft_anything_engine::workspace::LimitWindow>,
+    },
     /// One assistant turn finished.
     TurnDone {
         backend: String,

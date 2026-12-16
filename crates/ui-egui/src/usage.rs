@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use craft_anything_engine::workspace::{ProjectUsage, RunUsage};
+use craft_anything_engine::workspace::{LimitStatus, LimitWindow, ProjectUsage, RunUsage};
 
 use crate::i18n::{tr, trf};
 
@@ -116,6 +116,77 @@ impl ProjectClock {
             words.push_str(&tr("Counted again since an unreadable usage record was set aside (usage.unreadable.json): earlier builds aren't included."));
         }
         words
+    }
+}
+
+/// One row of the plan's usage limits, as the coding agent last reported them (#941).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimitRow {
+    pub label: String,
+    pub value: String,
+}
+
+/// What the project's last builder said about its plan's usage limits.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlanLimits {
+    /// One row per window it reported, and when it last did, in words.
+    Rows { rows: Vec<LimitRow>, reported: Option<String> },
+    /// The agent of the last turn hasn't reported any: said in plain words.
+    NotReported(String),
+}
+
+impl ProjectClock {
+    /// The plan's usage limits to show beside time, tokens and cost, with `now` in Unix seconds.
+    /// Nothing before a turn is recorded, or when the record can't be read.
+    pub fn limits(&self, now: u64) -> Option<PlanLimits> {
+        let plan = self.saved.plan.as_ref().filter(|_| !self.unreadable)?;
+        if plan.windows.is_empty() {
+            return Some(PlanLimits::NotReported(trf("{agent} hasn't reported its plan's usage limits, so they can't be shown.", &[("agent", &plan.agent)])));
+        }
+        let rows = plan.windows.iter().map(|w| LimitRow { label: window_label(&w.window), value: window_value(w, now) }).collect();
+        let reported = plan.reported_at.map(|at| {
+            let ago = duration_words(Duration::from_secs(now.saturating_sub(at)));
+            trf("Reported by {agent} {ago} ago.", &[("agent", &plan.agent), ("ago", &ago)])
+        });
+        Some(PlanLimits::Rows { rows, reported })
+    }
+}
+
+/// The name of a limit window, from the id the agent gives it.
+fn window_label(id: &str) -> String {
+    match id {
+        "five_hour" => tr("5-hour limit"),
+        "seven_day" => tr("Weekly limit"),
+        "seven_day_opus" => tr("Weekly limit (Opus)"),
+        "seven_day_sonnet" => tr("Weekly limit (Sonnet)"),
+        "seven_day_overage_included" | "overage" => tr("Extra usage"),
+        other => trf("Limit ({id})", &[("id", other)]),
+    }
+}
+
+/// "82% used, resets in 3h 10m", "Used up, resets in 2h 05m", or the status alone when the agent
+/// gave no figure. A reset already past says the figure is from before it.
+fn window_value(w: &LimitWindow, now: u64) -> String {
+    let used = match (w.used, w.status) {
+        (_, LimitStatus::Rejected) => tr("Used up"),
+        (Some(fraction), _) => trf("{n}% used", &[("n", &format!("{:.0}", fraction * 100.0))]),
+        (None, LimitStatus::Warning) => tr("Near the limit"),
+        (None, LimitStatus::Allowed) => tr("Within the limit"),
+        (None, LimitStatus::Unknown) => tr("Unknown"),
+    };
+    match w.resets_at {
+        Some(at) if at > now => trf("{used}, resets in {when}", &[("used", &used), ("when", &until_words(at - now))]),
+        Some(_) => trf("{used} before it reset", &[("used", &used)]),
+        None => used,
+    }
+}
+
+/// "3d 4h", "3h 10m", "12m".
+fn until_words(secs: u64) -> String {
+    match secs {
+        0..3600 => format!("{}m", secs.div_ceil(60)),
+        3600..86_400 => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+        _ => format!("{}d {}h", secs / 86_400, secs % 86_400 / 3600),
     }
 }
 
@@ -426,6 +497,43 @@ mod tests {
         unknown.add_turn(0, 0, true, None, false);
         let words = unknown.words().unwrap();
         assert!(words.contains("didn't report") && !words.contains('0'), "{words}");
+    }
+
+    /// #941: the plan's limits are shown as the builder last reported them; an agent that reported
+    /// none is said to, and an unreadable record shows none rather than stale or made-up figures.
+    #[test]
+    fn plan_limits_show_what_the_agent_reported_or_say_it_did_not() {
+        use craft_anything_engine::workspace::PlanUsage;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(ProjectClock::load(dir.path()).limits(1_000), None, "no turn yet: nothing to say");
+
+        let w = |window: &str, status, used, resets_at| LimitWindow { window: window.into(), status, used, resets_at };
+        let windows = [
+            w("five_hour", LimitStatus::Warning, Some(0.824), Some(1_000 + 3 * 3600 + 600)),
+            w("seven_day", LimitStatus::Rejected, Some(1.0), Some(1_000 + 2 * 86_400 + 3600)),
+            w("seven_day_opus", LimitStatus::Allowed, None, Some(500)),
+            w("new_window", LimitStatus::Unknown, None, None),
+        ];
+        ProjectUsage::update(dir.path(), |u| u.plan = Some(PlanUsage::record(None, "Claude Code", &windows, 1_000 - 125))).unwrap();
+        let Some(PlanLimits::Rows { rows, reported }) = ProjectClock::load(dir.path()).limits(1_000) else { panic!() };
+        let shown: Vec<(&str, &str)> = rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("5-hour limit", "82% used, resets in 3h 10m"),
+                ("Weekly limit", "Used up, resets in 2d 1h"),
+                ("Weekly limit (Opus)", "Within the limit before it reset"),
+                ("Limit (new_window)", "Unknown"),
+            ]
+        );
+        assert_eq!(reported.as_deref(), Some("Reported by Claude Code 2m 05s ago."));
+
+        ProjectUsage::update(dir.path(), |u| u.plan = Some(PlanUsage::record(u.plan.take(), "Codex", &[], 1_000))).unwrap();
+        let said = ProjectClock::load(dir.path()).limits(1_000);
+        assert!(matches!(&said, Some(PlanLimits::NotReported(words)) if words.starts_with("Codex hasn't reported")), "{said:?}");
+
+        std::fs::write(dir.path().join(craft_anything_engine::workspace::USAGE_FILE), b"{ not json").unwrap();
+        assert_eq!(ProjectClock::load(dir.path()).limits(1_000), None);
     }
 
     #[test]

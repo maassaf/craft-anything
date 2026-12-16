@@ -23,7 +23,7 @@ use craft_anything_engine::inbox::{Answer, Inbox, InboxDir, Request};
 use craft_anything_engine::project::{Project, Purpose};
 use craft_anything_engine::questions::AskedQuestion;
 use craft_anything_engine::workspace::progress::{AppFingerprintCache, BuildProgress};
-use craft_anything_engine::workspace::{CheckResult, ProjectUsage, Status, TargetRef, Workspace};
+use craft_anything_engine::workspace::{CheckResult, LimitWindow, PlanUsage, ProjectUsage, Status, TargetRef, Workspace};
 use craft_anything_engine::{CallOptions, Caller, CancelToken, Engine, ToolOutput};
 use craft_anything_engines::game;
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -470,7 +470,7 @@ impl RebuildRun {
                     ctx.run(&mut ws, entry, api, extractor, kept_without_api, &opts)
                 }));
                 let (ok, message, paused) = run_outcome(result, &mut ws);
-                ctx.record_usage(None);
+                ctx.record_usage(None, &[]);
                 // The CLI can exit as soon as it sees completion: release the helper while its
                 // supervisor threads are still available to stop it.
                 drop(awake);
@@ -831,7 +831,9 @@ impl Worker {
     /// [`UsageClock::pending_turns`]. A later save that works adds every failed turn once; their
     /// tokens were lost, so the counts are marked incomplete. A reported `$0.00` stays distinct
     /// from a turn that reported no price.
-    fn record_usage(&mut self, turn: Option<&AgentEvent>) {
+    ///
+    /// `limits` are the plan's limit windows the turn's agent reported during it (#941).
+    fn record_usage(&mut self, turn: Option<&AgentEvent>, limits: &[LimitWindow]) {
         let Some(clock) = self.usage.as_mut() else { return };
         let pending = clock.pending();
         let is_turn = matches!(turn, Some(AgentEvent::TurnDone { .. }));
@@ -858,8 +860,9 @@ impl Worker {
                     }
                     u.tokens_incomplete = true;
                 }
-                if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn {
+                if let Some(AgentEvent::TurnDone { backend, input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate }) = turn {
                     u.add_run_turn(*input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate, first_turn);
+                    u.plan = Some(PlanUsage::record(u.plan.take(), backend, limits, crate::cli_agents::unix_now()));
                 } else if clear_unstarted {
                     // A reset that failed before the run must not leave an old line under this run
                     // when it ends without a builder turn.
@@ -2090,6 +2093,8 @@ impl Worker {
         }
         let mut reply = String::new();
         let mut failed = None;
+        // The plan's limit windows the agent reports during this turn, saved with it (#941).
+        let mut limits: Vec<LimitWindow> = Vec::new();
         // What the finished turn billed a key, as the limit counts it.
         let mut turn_billed = 0.0;
         let mut said = HashMap::new();
@@ -2145,6 +2150,7 @@ impl Worker {
                         ws.manifest.decompiled = true
                     }
                     AgentEvent::Error { message, remediation, .. } => failed = Some((message.clone(), remediation.clone())),
+                    AgentEvent::PlanUsage { windows } => limits.extend(windows.iter().cloned()),
                     _ => {}
                 }
                 let done = matches!(e, AgentEvent::TurnDone { .. });
@@ -2153,7 +2159,7 @@ impl Worker {
                     let counted = self.spend.as_billed(&e);
                     // The cap held for a coding agent's turn becomes what the turn reports.
                     self.spend.turn_reported(&counted);
-                    self.record_usage(Some(&counted));
+                    self.record_usage(Some(&counted), &limits);
                     // A request the limit held back was never sent: its turn's empty report isn't
                     // spending whose cost is unknown.
                     let withheld = self.gate.as_ref().is_some_and(|g| g.has_refused())
@@ -2227,7 +2233,7 @@ impl Worker {
                 return Err(error);
             }
             if self.usage.as_ref().is_some_and(|c| c.since.elapsed() >= USAGE_FLUSH) {
-                self.record_usage(None);
+                self.record_usage(None, &[]);
             }
             std::thread::sleep(Duration::from_millis(120));
         }

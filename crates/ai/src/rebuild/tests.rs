@@ -14,6 +14,10 @@ mod stall;
 #[path = "empty_turn_tests.rs"]
 mod empty_turn;
 
+#[cfg(unix)]
+#[path = "plan_usage_tests.rs"]
+mod plan_usage;
+
 // Helpers that take a built-in kind's id, so each test reads as one line.
 fn kind(id: &str) -> Arc<dyn TargetKind> {
     KindRegistry::built_in().get(id).unwrap()
@@ -3683,14 +3687,17 @@ fn a_workers_first_turn_replaces_the_previous_runs_tally() {
 
     let mut worker = check_worker(&ws, false);
     worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
-    worker.record_usage(Some(&AgentEvent::TurnDone {
-        backend: "stand-in".into(),
-        input_tokens: 7,
-        output_tokens: 2,
-        tokens_unknown: false,
-        cost_usd: Some(0.1),
-        cost_is_estimate: false,
-    }));
+    worker.record_usage(
+        Some(&AgentEvent::TurnDone {
+            backend: "stand-in".into(),
+            input_tokens: 7,
+            output_tokens: 2,
+            tokens_unknown: false,
+            cost_usd: Some(0.1),
+            cost_is_estimate: false,
+        }),
+        &[],
+    );
 
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().unwrap();
@@ -3711,7 +3718,7 @@ fn a_worker_with_no_turns_drops_a_stale_last_run() {
 
     let mut worker = check_worker(&ws, false);
     worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
-    worker.record_usage(None);
+    worker.record_usage(None, &[]);
 
     assert!(ProjectUsage::read(&ws.root).known().unwrap().last_run.is_none(), "the unstarted run drops the old line");
 }
@@ -3732,7 +3739,7 @@ fn a_bill_without_a_pending_turn_adds_no_run_turn() {
     let mut worker = check_worker(&ws, false);
     worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
     worker.spend.unsaved_billed_usd = 0.25;
-    worker.record_usage(None);
+    worker.record_usage(None, &[]);
 
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     assert!(u.last_run.is_none(), "an external bill doesn't recreate the run tally: {:?}", u.last_run);
@@ -3764,14 +3771,14 @@ fn every_failed_turn_is_recovered_once() {
         cost_usd: Some(cost_usd),
         cost_is_estimate: false,
     };
-    worker.record_usage(Some(&turn(0.25)));
-    worker.record_usage(Some(&turn(0.50)));
+    worker.record_usage(Some(&turn(0.25)), &[]);
+    worker.record_usage(Some(&turn(0.50)), &[]);
     let clock = worker.usage.as_ref().unwrap();
     assert_eq!(clock.pending_turns.len(), 2, "both failed turns are kept");
     assert!((worker.spend.unsaved_billed_usd - 0.75).abs() < 1e-9);
 
     std::fs::write(ws.root.join("usage.json"), saved).unwrap();
-    worker.record_usage(None);
+    worker.record_usage(None, &[]);
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().expect("the failed turns are the run's tally");
     assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (2, 0, true), "{run:?}");
@@ -3799,9 +3806,9 @@ fn failed_turns_keep_prices_estimates_and_unknowns_separate() {
         cost_usd,
         cost_is_estimate,
     };
-    worker.record_usage(Some(&turn(Some(0.25), false)));
-    worker.record_usage(Some(&turn(Some(0.10), true)));
-    worker.record_usage(Some(&turn(None, false)));
+    worker.record_usage(Some(&turn(Some(0.25), false)), &[]);
+    worker.record_usage(Some(&turn(Some(0.10), true)), &[]);
+    worker.record_usage(Some(&turn(None, false)), &[]);
     let clock = worker.usage.as_ref().unwrap();
     assert_eq!(clock.pending_turns.len(), 3);
     assert!((worker.spend.unsaved_billed_usd - 0.25).abs() < 1e-9, "only the key-billed price counts against the limit");
@@ -3812,7 +3819,7 @@ fn failed_turns_keep_prices_estimates_and_unknowns_separate() {
             let _ = std::fs::remove_file(ws.root.join("usage.json"));
         }
     }
-    worker.record_usage(None);
+    worker.record_usage(None, &[]);
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().expect("all failed turns are recovered");
     assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (3, 0, true), "{run:?}");
@@ -3842,7 +3849,7 @@ fn a_failed_zero_dollar_turn_is_priced_not_unknown() {
         cost_usd: Some(0.0),
         cost_is_estimate: false,
     };
-    worker.record_usage(Some(&turn));
+    worker.record_usage(Some(&turn), &[]);
     assert_eq!(worker.usage.as_ref().unwrap().pending_turns.len(), 1);
     assert_eq!(worker.spend.unsaved_billed_usd, 0.0, "a zero price adds no bill");
 
@@ -3852,7 +3859,7 @@ fn a_failed_zero_dollar_turn_is_priced_not_unknown() {
             let _ = std::fs::remove_file(ws.root.join("usage.json"));
         }
     }
-    worker.record_usage(None);
+    worker.record_usage(None, &[]);
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().expect("the failed turn is recovered");
     assert_eq!((run.turns, run.cost_usd, run.priced, run.unpriced), (1, 0.0, true, false), "{run:?}");
@@ -3888,14 +3895,14 @@ fn a_failed_turn_is_recovered_by_the_next_update_including_none() {
         cost_usd: Some(cost_usd),
         cost_is_estimate: false,
     };
-    worker.record_usage(Some(&turn(0.25)));
+    worker.record_usage(Some(&turn(0.25)), &[]);
     let clock = worker.usage.as_ref().unwrap();
     assert!(clock.pending() && !clock.started, "the failed first turn stays pending without starting");
     assert!((worker.spend.unsaved_billed_usd - 0.25).abs() < 1e-9);
 
     // The next successful update is the run's end, not another builder turn.
     std::fs::write(ws.root.join("usage.json"), saved).unwrap();
-    worker.record_usage(None);
+    worker.record_usage(None, &[]);
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().unwrap();
     let clock = worker.usage.as_ref().unwrap();
@@ -3907,7 +3914,7 @@ fn a_failed_turn_is_recovered_by_the_next_update_including_none() {
     assert!(u.tokens_incomplete, "the project also says the failed turn's tokens are incomplete");
 
     // A later successful turn appends instead of replacing or counting the recovered bill again.
-    worker.record_usage(Some(&turn(0.1)));
+    worker.record_usage(Some(&turn(0.1)), &[]);
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().unwrap();
     assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (2, 9, true), "{run:?}");
@@ -3932,18 +3939,18 @@ fn a_turn_reports_its_own_save_result() {
         cost_is_estimate: false,
     };
 
-    worker.record_usage(Some(&turn(0.25)));
+    worker.record_usage(Some(&turn(0.25)), &[]);
     let saved: Vec<RunEvent> = events.try_iter().collect();
     assert!(matches!(saved.as_slice(), [RunEvent::TurnUsage { attempt: Some(_) }]), "{saved:?}");
     assert!(!saved.iter().any(|e| matches!(e, RunEvent::UsageSaved { .. })), "a turn save isn't a periodic notification");
 
     let usage = std::fs::read(ws.root.join("usage.json")).unwrap();
     std::fs::write(ws.root.join("usage.json"), b"not a usage record").unwrap();
-    worker.record_usage(Some(&turn(0.10)));
+    worker.record_usage(Some(&turn(0.10)), &[]);
     assert!(matches!(events.try_recv(), Ok(RunEvent::TurnUsage { attempt: None })), "a failed turn says so explicitly");
 
     std::fs::write(ws.root.join("usage.json"), usage).unwrap();
-    worker.record_usage(None);
+    worker.record_usage(None, &[]);
     let flush: Vec<RunEvent> = events.try_iter().collect();
     assert!(flush.iter().any(|e| matches!(e, RunEvent::UsageSaved { .. })), "a flush reports the save");
     assert!(!flush.iter().any(|e| matches!(e, RunEvent::TurnUsage { .. })), "a flush isn't a turn's result");
