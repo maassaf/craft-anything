@@ -93,7 +93,7 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "native_source_folder_write",
             "Write pseudo-C to a folder",
-            "Write each function the built-in analysis found as pseudo-C to its own file, preferring Ghidra in Deep mode and falling back to the built-in decompiler with a reason. Running again with the same folder keeps finished files and continues. A versioned state file records the target's SHA-256 and each function's source; another target is refused. Stops starting functions at max_functions or max_seconds; an analysis or function already started may take longer. Files are written atomically. Refuses a folder with other files in it.",
+            "Write each function the built-in analysis found as pseudo-C to its own file, preferring Ghidra in Deep mode and falling back to the built-in decompiler with a reason. Running again with the same folder keeps finished files and continues; retry_fallbacks also redoes those written by the built-in decompiler. A versioned state file records the target's SHA-256 and each function's source; another target is refused. Stops starting functions at max_functions or max_seconds; an analysis or function already started may take longer. Files are written atomically. Refuses a folder with other files in it.",
             "Save a whole program as readable code files, a part at a time.",
             Toolset::Native,
             Effects::MUTATES_SESSION | Effects::WRITES_FILESYSTEM | Effects::CARRIES_TARGET_CONTENT,
@@ -236,6 +236,9 @@ pub struct ExportCodeParams {
     /// Stop starting new functions after this long (0..=3600, default 120).
     #[serde(default = "d_max_seconds")]
     pub max_seconds: u64,
+    /// Redo the functions an earlier run wrote with the built-in decompiler (say, Deep was unavailable), trying Deep again for them (default false).
+    #[serde(default)]
+    pub retry_fallbacks: bool,
 }
 
 fn holds(text: &str, needle_lower: &str) -> bool {
@@ -1116,14 +1119,19 @@ fn native_source_folder_write(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOu
         }
         let key = format!("{:#x}", f.entry);
         let previous = state.functions.get(&key);
+        let mut retries_fallback = false;
         if let Some(done) = previous
             && folder.join(&done.file).is_file()
         {
-            already_done += 1;
-            *functions_by_engine.entry(done.source.engine.clone()).or_default() += 1;
-            continue;
+            if p.retry_fallbacks && done.source.engine == "builtin" {
+                retries_fallback = true;
+            } else {
+                already_done += 1;
+                *functions_by_engine.entry(done.source.engine.clone()).or_default() += 1;
+                continue;
+            }
         }
-        let replaces_missing = previous.is_some();
+        let replaces_missing = previous.is_some() && !retries_fallback;
         // Keep checking the remaining records after a writing budget is spent. A record whose
         // file went missing is not finished, even when this call has no time to replace it.
         if next_function.is_some() {

@@ -1119,6 +1119,35 @@ mod tests {
     }
 
     #[test]
+    fn source_folder_retries_built_in_functions_only_when_asked() {
+        let (elf, _) = tk::elf64(tk::ElfArch::X86_64, true);
+        let e = engine_with("prog", &elf);
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("out");
+        with_deep(&e, ExportProvider::new(ExportReply::FailFirst));
+        let first = call(&e, "native_source_folder_write", json!({"folder": folder}));
+        let total = first["result"]["functions_total"].as_u64().unwrap();
+        assert_eq!(first["result"]["functions_by_engine"]["builtin"], 1);
+
+        // Deep works now. A plain rerun keeps the built-in file, as before.
+        let provider = ExportProvider::new(ExportReply::Code);
+        with_deep(&e, provider.clone());
+        let plain = call(&e, "native_source_folder_write", json!({"folder": folder}));
+        assert_eq!((&plain["result"]["written_now"], &plain["result"]["already_done"]), (&json!(0), &json!(total)));
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+
+        let retried = call(&e, "native_source_folder_write", json!({"folder": folder, "retry_fallbacks": true}));
+        assert_eq!(retried["result"]["written_now"], 1);
+        assert_eq!(retried["result"]["replaced_missing"], 0);
+        assert_eq!(retried["result"]["functions_by_engine"]["ghidra"], total);
+        assert_eq!(retried["result"]["finished"], true);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        for function in export_state(&folder)["functions"].as_object().unwrap().values() {
+            assert_eq!(function["source"]["engine"], "ghidra");
+        }
+    }
+
+    #[test]
     fn source_folder_rechecks_the_deadline_after_a_failed_bridge_restarts() {
         let (elf, _) = tk::elf64(tk::ElfArch::X86_64, true);
         for failure in [ExportReply::Disconnected, ExportReply::InvalidProtocol] {
