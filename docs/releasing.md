@@ -108,7 +108,19 @@ Plus `SHA256SUMS.txt`.
   settings live in `CraftAnythingData\` (`crates/engine/src/settings.rs`).
 - **Flatpak** grants `--share=network` (AI backends, engine downloads) and `--filesystem=home:ro`
   (files to inspect, passed by path), plus `--filesystem=xdg-documents/Craft Anything:create` so the
-  default projects folder can be made and written (#505).
+  default projects folder can be made and written (#505). The coding agents it starts keep their
+  sign-in, sessions and settings in a folder of their own under home, so each of those is writable
+  too, and nothing else in home (#2891): `~/.codex`, `~/.copilot`, `~/.grok`, `~/.gemini` (Gemini
+  CLI and Antigravity), `~/.hermes`, `~/.qwen`, `~/.aider`, `~/.dsh`, `~/.kimi-code` and `~/.zcode`.
+  A folder is only shared when it exists as the app starts, so set the agent up first, or restart
+  the app after its first run. OpenCode, Goose and Devin keep their state under the XDG folders,
+  which a Flatpak points at the app's own; Claude Code is given a folder of ours (see
+  `docs/claude-code.md`, #506). Maki's folder hasn't been looked up yet, so nothing is granted for it.
+  If you moved an agent's folder with its variable (`HERMES_HOME`, `CODEX_HOME`, `COPILOT_HOME`,
+  `GROK_HOME`, `GEMINI_CLI_HOME`, `ANTIGRAVITY_HOME`, `QWEN_HOME`, `DSH_HOME`, `KIMI_CODE_HOME`),
+  grant that folder and pass the variable on, for example:
+  `flatpak override --user --filesystem=/data/hermes --env=HERMES_HOME=/data/hermes ai.storyteller.craft-anything`.
+  `crates/ai/tests/flatpak_agent_homes.rs` checks the list against the agents and both manifests.
 - **Fonts** are committed in `assets/fonts` (OFL-1.1). Release and CI builds also embed craft-fonts
   at the commit pinned in `release.yml` and `ci.yml` (`CRAFT_FONTS_DIR`, `CRAFT_FONTS_REQUIRED=1`),
   the fallbacks for Korean, Chinese, Japanese, Thai, Arabic, Hebrew, Devanagari and symbols; a

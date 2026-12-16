@@ -1945,6 +1945,13 @@ Owner: open · Status: in progress
       questions (Codex, OpenCode and the other agents that can't be held to reading), and which
       AIs can, instead of refusing only after it's sent (#1695)
       — claimed: justinjohn0306, branch bugfix/r2.2-just-ask-says-first
+- [x] The Flatpak lets the coding agents it starts write their own folder under home (`~/.codex`,
+      `~/.copilot`, `~/.grok`, `~/.gemini`, `~/.hermes`, `~/.qwen`, `~/.aider`, `~/.dsh`,
+      `~/.kimi-code`, `~/.zcode`) while the rest of home stays read-only, so Hermes and the others
+      no longer stop at "Read-only file system" (#2891). Checked against `KNOWN` and both manifests
+      by a test; not built or run as a real Flatpak.
+- [ ] Look up where Maki keeps its state on Linux and grant that folder in the Flatpak if it is
+      under home (#2891 left it out unchecked).
 
 ### R2.4 Runtime study for apps and games (with consent)
 Owner: maintainers · Status: in progress
