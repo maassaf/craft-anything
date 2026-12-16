@@ -158,6 +158,7 @@ impl TargetKind for GameKind {
         }
         s.push(screenshot::contract(cx.sees_pictures));
         s.push(self_test::SELF_TEST_CONTRACT.to_string());
+        s.push(behaviour::PROBE_CONTRACT.to_string());
         s
     }
 
@@ -178,6 +179,7 @@ impl TargetKind for GameKind {
     fn checks(&self, ws: &Workspace) -> Vec<Box<dyn Check>> {
         let mut v: Vec<Box<dyn Check>> = vec![Box::new(BuildCheck), Box::new(ScreenshotCheck), Box::new(SelfTestCheck)];
         if !matches!(ws.manifest.target, TargetRef::Website { .. }) {
+            v.push(Box::new(BehaviourCheck));
             v.push(Box::new(MechanicsCheck));
             v.push(Box::new(DeepOnly(CreditsCheck)));
         }

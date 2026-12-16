@@ -1980,7 +1980,15 @@ Owner: maintainers · Status: in progress
       a launcher. An opt-in macOS probe (`a_started_programs_window_is_pictured`) exists; run with
       the screen locked, it found no window: say the screen is locked, as for Screen Recording
 - [ ] Picture a Wayland program's own window through the desktop's screenshot portal
-- [ ] Short scripted input sessions (enigo) to record screens of the original
+- [x] Short scripted input sessions (enigo) to record screens of the original: `native_window_capture`
+      takes `input` (keys tapped, held, pressed and released, text, mouse moves and clicks relative to
+      the window, waits, `picture` steps), checked whole before the program starts, brings the window
+      to the front (`_NET_ACTIVE_WINDOW` and the input focus on X, activation on macOS; on Windows a
+      click inside it), and saves each picture to `frames_dir` with how much it differs from the
+      first. Held keys are released when the script ends, fails or is cancelled. Unit tests only: not
+      run against a desktop session — branch feature/r2.4-scripted-input
+- [ ] Try scripted input live on an X11 desktop, XWayland, macOS (Accessibility permission) and
+      Windows, where the window gets the focus only from a click inside it
 - [x] A macOS app bundle picked as an app target (`TipCalc.app`) is studied as a plain folder: the
       study finds no program in it ("Couldn't find the program to decompile"), so Deep mode skips
       Ghidra, the console runs and the window picture. Study the program its `Info.plist` names
@@ -2007,11 +2015,20 @@ Owner: open · Status: in progress
 - [x] Compare console output's numeric spelling and order at positions stable across two
       original runs, and explain when varying numbers or unavailable repeats limit comparison
       — claimed: Afloat16, branch bugfix/r2.5-console-numeric-results-20261111
-- [ ] Behaviour checks that use the sheet: run the build with scripted input and measure values
-      (speed, jump height, fire rate) against it (needs R2.4's scripted input)
-- [ ] Hold the self-test to what the check can see too: picture the game after its scripted
-      input and require it to differ from the `--screenshot` picture (a report alone is the
-      build's own word)
+- [x] Behaviour checks that use the sheet: run the build with scripted input and measure values
+      (speed, jump height, fire rate) against it. A value in `app/mechanics.json` can carry a
+      `probe` (measure `speed_across`, `speed_down`, `rise` or `rate`, the key held, keys
+      tapped first, pixels per unit, tolerance); the `game-behaviour` check plays each one (at most
+      6) and reads the value from the pictures as the centre of what changed between two of them,
+      a claim per value. A view that scrolls with the player changes most of the picture and is
+      left out, so such a value is reported as not measured — branch feature/r2.4-scripted-input
+- [x] Hold the self-test to what the check can see too: `game-behaviour` pictures the build still,
+      again after half a second, and after keys and a click, and fails when the input changed the
+      picture no more than twice what it changed on its own (a game that animates by itself proves
+      nothing). Compared with the build's own idle picture rather than `--screenshot`'s, which is
+      a different run — branch feature/r2.4-scripted-input
+- [ ] Measure a value in a game whose camera follows the player (track a feature against the
+      scrolling background), and read a 3D game's speed in its own units
 - [x] An accessibility floor the person can turn on (Settings → Builds → Accessibility floor,
       `build.a11y_floor`, off by default): every page of a website build gets a claim of its own
       that fails on controls without a name, pictures with no `alt` attribute (an empty `alt`

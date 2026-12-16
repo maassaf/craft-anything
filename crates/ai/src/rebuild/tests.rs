@@ -2159,11 +2159,18 @@ printf '{{"version":1,"steps":[{{"step":"move","passed":%s}},{{"step":"act","pas
         let checks = check_worker(&ws, false).run_checks(&ws, &LaterChecks(&GameKind, 2), 1).unwrap();
         assert_eq!(checks[0].check, "game-self-test");
         assert_eq!(checks[0].good(0.0), expected, "{checks:?}");
-        if expected {
+        // Where play can be watched, the fixture (a script with no window) can't be played, and
+        // that stops the run; elsewhere the behaviour check says it couldn't watch and goes on.
+        let watched = craft_anything_platform::window::check_can_see_windows().is_ok() && craft_anything_platform::input::Input::open().is_ok();
+        if expected && watched {
             assert_eq!(checks.len(), 2);
-            assert_eq!(checks[1].check, "mechanics");
-            assert!(checks[1].passed && !checks[1].good(0.0), "even a measured self-test doesn't compare every sheet value: {checks:?}");
-            assert!(checks[1].claims.is_empty() && !checks[1].unknowns.is_empty());
+            assert!(checks[1].check == "game-behaviour" && !checks[1].passed, "{checks:?}");
+        } else if expected {
+            assert_eq!(checks.len(), 3);
+            assert!(checks[1].check == "game-behaviour" && checks[1].passed && !checks[1].unknowns.is_empty(), "not watched, so not measured: {checks:?}");
+            assert_eq!(checks[2].check, "mechanics");
+            assert!(checks[2].passed && !checks[2].good(0.0), "even a measured self-test doesn't compare every sheet value: {checks:?}");
+            assert!(checks[2].claims.is_empty() && !checks[2].unknowns.is_empty());
         } else {
             assert_eq!(checks.len(), 1, "a failed measured core-loop step stops later checks");
         }
@@ -4234,7 +4241,7 @@ fn games_are_asked_for_the_sheet_checks_read() {
     let d = tempfile::tempdir().unwrap();
     let ws = Workspace::create(d.path(), "Arena", "Recreate this game", TargetRef::Local { path: d.path().to_path_buf() }).unwrap();
     let ids = |ws: &Workspace| GameKind.checks(ws).iter().map(|c| c.id()).collect::<Vec<_>>();
-    assert_eq!(ids(&ws), ["build", "app-screenshot", "game-self-test", "mechanics", "credits"]);
+    assert_eq!(ids(&ws), ["build", "app-screenshot", "game-self-test", "game-behaviour", "mechanics", "credits"]);
     let b = brief(&ws, "game", false, false, None, false, None);
     assert!(b.contains("app/mechanics.json") && b.contains(kinds::mechanics::MECHANICS_CONTRACT), "{b}");
     let web = Workspace::create(d.path(), "Web game", "A game of this site", TargetRef::Website { url: "https://example.com".into() }).unwrap();
@@ -4252,7 +4259,7 @@ fn a_game_is_ready_only_when_it_plays_and_credits_the_originals_files() {
     assert!(r[0].check == "game-self-test" && !r[0].passed && r[0].note == "There's no built program to start yet.", "{:?}", r[0]);
 
     // Deep mode on a program: the original's files must be credited and the README says they're private.
-    const CREDITS_ONLY: LaterChecks = LaterChecks(&GameKind, 4);
+    const CREDITS_ONLY: LaterChecks = LaterChecks(&GameKind, 5);
     let r = check_worker(&ws, true).run_checks(&ws, &CREDITS_ONLY, 1).unwrap();
     assert_eq!(r.len(), 1);
     assert!(r[0].check == "credits" && !r[0].passed && r[0].note.contains("app/CREDITS.md") && r[0].note.contains(PRIVATE_USE_NOTE), "{:?}", r[0]);

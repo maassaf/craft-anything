@@ -22,6 +22,9 @@ pub fn unsupported() -> ToolError {
 pub struct WindowShot {
     pub title: String,
     pub app: String,
+    /// Where the pictured part's top-left corner is on the screen.
+    pub x: i32,
+    pub y: i32,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -102,12 +105,10 @@ fn is_named(owner: &str, want: &str) -> bool {
     })
 }
 
-/// Picture the largest visible window that belongs to `pid`, or (when none does, as with a
-/// launcher that starts the real program) to a process whose name matches `app_name`.
+/// The windows as [`choose`] weighs them.
 #[cfg(any(windows, target_os = "macos"))]
-pub fn capture_window(pid: u32, app_name: Option<&str>) -> Result<WindowShot, ToolError> {
-    let windows = xcap::Window::all().map_err(|e| ToolError::new(ErrorCode::FeatureMissing, format!("Can't list windows on this computer: {e}")))?;
-    let candidates: Vec<Candidate> = windows
+fn candidates(windows: &[xcap::Window]) -> Vec<Candidate> {
+    windows
         .iter()
         .map(|w| Candidate {
             pid: w.pid().ok(),
@@ -116,12 +117,21 @@ pub fn capture_window(pid: u32, app_name: Option<&str>) -> Result<WindowShot, To
             height: w.height().unwrap_or(0),
             shown: !w.is_minimized().unwrap_or(true),
         })
-        .collect();
-    let w = choose(&candidates, pid, app_name).and_then(|i| windows.get(i)).ok_or_else(no_window)?;
+        .collect()
+}
+
+/// Picture the largest visible window that belongs to `pid`, or (when none does, as with a
+/// launcher that starts the real program) to a process whose name matches `app_name`.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn capture_window(pid: u32, app_name: Option<&str>) -> Result<WindowShot, ToolError> {
+    let windows = xcap::Window::all().map_err(|e| ToolError::new(ErrorCode::FeatureMissing, format!("Can't list windows on this computer: {e}")))?;
+    let w = choose(&candidates(&windows), pid, app_name).and_then(|i| windows.get(i)).ok_or_else(no_window)?;
     let img = w.capture_image().map_err(|e| ToolError::new(ErrorCode::ProgramFailed, format!("Couldn't picture the window: {e}")))?;
     Ok(WindowShot {
         title: w.title().unwrap_or_default(),
         app: w.app_name().unwrap_or_default(),
+        x: w.x().unwrap_or(0),
+        y: w.y().unwrap_or(0),
         width: img.width(),
         height: img.height(),
         rgba: img.into_raw(),
@@ -147,6 +157,47 @@ pub fn bring_to_front(pid: u32) -> bool {
     {
         let _ = pid;
         false
+    }
+}
+
+/// Give the window of `pid` (or, as [`capture_window`] finds it, of a program named `app_name`)
+/// the keyboard focus, so scripted input reaches it. False when it couldn't be asked: Windows,
+/// where a click inside the window gives it the focus instead, or no such window.
+pub fn focus(pid: u32, app_name: Option<&str>) -> bool {
+    #[cfg(target_os = "linux")]
+    return x11::focus(pid, app_name);
+    #[cfg(target_os = "macos")]
+    {
+        // The app whose window would be pictured: `pid`'s own, or the named program's.
+        let windows = xcap::Window::all().unwrap_or_default();
+        let owner = choose(&candidates(&windows), pid, app_name).and_then(|i| windows.get(i)).and_then(|w| w.pid().ok());
+        owner.is_some_and(bring_to_front)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (pid, app_name);
+        false
+    }
+}
+
+/// Whether the window [`focus`] gives the focus to has it now (on macOS, whether its app is the
+/// active one). `None` where it can't be told (Windows, a Wayland window), which a caller sending
+/// input must take as no.
+pub fn has_focus(pid: u32, app_name: Option<&str>) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    return x11::has_focus(pid, app_name);
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSRunningApplication;
+        let windows = xcap::Window::all().ok()?;
+        let owner = choose(&candidates(&windows), pid, app_name).and_then(|i| windows.get(i)).and_then(|w| w.pid().ok())?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(i32::try_from(owner).ok()?)?;
+        Some(app.isActive())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (pid, app_name);
+        None
     }
 }
 

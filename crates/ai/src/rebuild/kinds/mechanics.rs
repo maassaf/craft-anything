@@ -6,7 +6,7 @@ use super::*;
 use craft_anything_engine::mechanics::{self, SheetProblem};
 
 /// What every game brief asks for, so the check can read the numbers.
-pub const MECHANICS_CONTRACT: &str = "Keep the same values in app/mechanics.json, which Craft Anything reads after each build: {\"version\": 1, \"values\": [{\"name\": \"walk speed\", \"group\": \"movement\", \"value\": 4.5, \"unit\": \"m/s\", \"source\": \"function 0x140012a0\"}, {\"name\": \"crouch\", \"group\": \"controls\", \"value\": \"hold\", \"estimated\": true}]}. A value is a number, text or true/false; give each one its source or \"estimated\": true, and implement the sheet's behavior. Equivalent calculations and unit conversions are allowed. Craft Anything reads the sheet but does not yet measure runtime behavior against its values; literal presence does not verify their use.";
+pub const MECHANICS_CONTRACT: &str = "Keep the same values in app/mechanics.json, which Craft Anything reads after each build: {\"version\": 1, \"values\": [{\"name\": \"walk speed\", \"group\": \"movement\", \"value\": 4.5, \"unit\": \"m/s\", \"source\": \"function 0x140012a0\"}, {\"name\": \"crouch\", \"group\": \"controls\", \"value\": \"hold\", \"estimated\": true}]}. A value is a number, text or true/false; give each one its source or \"estimated\": true, and implement the sheet's behavior. Equivalent calculations and unit conversions are allowed. Craft Anything measures in play only the values with a \"probe\" (see below); literal presence does not verify the others' use.";
 
 /// At most this many names are listed in a note.
 const LISTED: usize = 8;
@@ -38,11 +38,24 @@ impl Check for MechanicsCheck {
         if !unsourced.is_empty() {
             note.push_str(&format!(" {} have neither a source nor \"estimated\": {}.", unsourced.len(), listed(&unsourced)));
         }
-        note.push_str(" The sheet is readable; its behavior is unverified. No runtime measurement was compared with these values. A source literal or a core-loop self-test alone cannot establish that the build uses them.");
-        Ok(CheckResult {
-            unknowns: vec!["Mechanics behavior has not been measured against app/mechanics.json.".into()],
-            ..CheckResult::new(self.id(), round, true, note)
-        })
+        let probed = sheet.values.iter().filter(|v| v.probe.is_some() && matches!(v.value, mechanics::MechanicValue::Number(_))).count();
+        if probed == 0 {
+            note.push_str(" The sheet is readable; its behavior is unverified. No runtime measurement was compared with these values. A source literal or a core-loop self-test alone cannot establish that the build uses them.");
+            return Ok(CheckResult {
+                unknowns: vec!["Mechanics behavior has not been measured against app/mechanics.json.".into()],
+                ..CheckResult::new(self.id(), round, true, note)
+            });
+        }
+        note.push_str(&format!(
+            " {probed} of them have a probe, measured in play by the behaviour check; the behavior of the other {} is unverified.",
+            sheet.values.len() - probed
+        ));
+        let unknowns = if probed < sheet.values.len() {
+            vec![format!("{} mechanics values have no probe and weren't measured in play.", sheet.values.len() - probed)]
+        } else {
+            Vec::new()
+        };
+        Ok(CheckResult { unknowns, ..CheckResult::new(self.id(), round, true, note) })
     }
 }
 

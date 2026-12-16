@@ -21,6 +21,31 @@
     "values"
   ],
   "$defs": {
+    "Measure": {
+      "description": "What a probe reads from the pictures.",
+      "oneOf": [
+        {
+          "description": "How fast what the player steers moves sideways, in units a second.",
+          "type": "string",
+          "const": "speed_across"
+        },
+        {
+          "description": "How fast it moves up or down, in units a second.",
+          "type": "string",
+          "const": "speed_down"
+        },
+        {
+          "description": "How high it rises (a jump), in units.",
+          "type": "string",
+          "const": "rise"
+        },
+        {
+          "description": "How often the picture flashes while the key is held (shots fired), a second.",
+          "type": "string",
+          "const": "rate"
+        }
+      ]
+    },
     "Mechanic": {
       "description": "One value: \"walk speed\" is 4.5 m/s, from a function in the original.",
       "type": "object",
@@ -36,6 +61,17 @@
         "name": {
           "description": "What it is, as `MECHANICS.md` names it (\"walk speed\", \"rifle damage\").",
           "type": "string"
+        },
+        "probe": {
+          "description": "How the behaviour check measures a number in the running build: a key held while it\npictures the window.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Probe"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "source": {
           "description": "Where it came from: a file in the original's folder, a function address or an evidence\nid. Empty for an estimate.",
@@ -66,6 +102,56 @@
         {
           "type": "string"
         }
+      ]
+    },
+    "Probe": {
+      "description": "How to see a value in play: hold `key` (after tapping `before`) while the window is pictured\nevery 100 ms, then read `measure` from the pictures.",
+      "type": "object",
+      "properties": {
+        "before": {
+          "description": "Keys tapped first, to get from the start screen into play.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hold_ms": {
+          "description": "How long to hold it, in milliseconds (default 1500, at most 5000).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "key": {
+          "description": "The key held while measuring: one character, or left, right, up, down, space, enter…",
+          "type": "string"
+        },
+        "measure": {
+          "$ref": "#/$defs/Measure"
+        },
+        "pixels_per_unit": {
+          "description": "Pixels in one of the value's units at the window's starting size (32 for 32 px a metre); 1,\nthe default, when the value is in pixels. A rate needs none.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "tolerance": {
+          "description": "How far the measurement may be from the value, as a share of it (default 0.25).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "measure",
+        "key"
       ]
     }
   }

@@ -5,6 +5,7 @@
 
 pub mod a11y_floor;
 mod app;
+pub mod behaviour;
 pub mod carry_over;
 mod game;
 pub mod mechanics;
@@ -17,6 +18,7 @@ pub mod website;
 mod website_language;
 
 pub use app::{AppKind, CONSOLE_BRIEF, RUNS_BRIEF};
+pub use behaviour::BehaviourCheck;
 pub use game::{CreditsCheck, GameKind};
 pub use mechanics::MechanicsCheck;
 pub use runs::RunsCheck;

@@ -47,6 +47,47 @@ pub struct Mechanic {
     /// Guessed rather than found (from pictures, play or documentation).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub estimated: bool,
+    /// How the behaviour check measures a number in the running build: a key held while it
+    /// pictures the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<Probe>,
+}
+
+/// How to see a value in play: hold `key` (after tapping `before`) while the window is pictured
+/// every 100 ms, then read `measure` from the pictures.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    pub measure: Measure,
+    /// The key held while measuring: one character, or left, right, up, down, space, enter…
+    pub key: String,
+    /// How long to hold it, in milliseconds (default 1500, at most 5000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_ms: Option<u64>,
+    /// Keys tapped first, to get from the start screen into play.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
+    /// Pixels in one of the value's units at the window's starting size (32 for 32 px a metre); 1,
+    /// the default, when the value is in pixels. A rate needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels_per_unit: Option<f64>,
+    /// How far the measurement may be from the value, as a share of it (default 0.25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
+}
+
+/// What a probe reads from the pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    /// How fast what the player steers moves sideways, in units a second.
+    SpeedAcross,
+    /// How fast it moves up or down, in units a second.
+    SpeedDown,
+    /// How high it rises (a jump), in units.
+    Rise,
+    /// How often the picture flashes while the key is held (shots fired), a second.
+    Rate,
 }
 
 impl Mechanic {
@@ -117,7 +158,8 @@ mod tests {
             br#"{"values": [
                 {"name": "walk speed", "group": "movement", "value": 4.5, "unit": "m/s", "source": "function 0x140012a0"},
                 {"name": "crouch", "value": "hold", "estimated": true},
-                {"name": "friendly fire", "value": false}
+                {"name": "friendly fire", "value": false},
+                {"name": "jump height", "value": 2, "unit": "m", "probe": {"measure": "rise", "key": "space", "pixels_per_unit": 32}}
             ]}"#,
         )
         .unwrap();
@@ -126,6 +168,7 @@ mod tests {
         assert_eq!(s.values[1].value, MechanicValue::Text("hold".into()));
         assert_eq!(s.values[2].value, MechanicValue::Flag(false));
         assert!(!s.values[0].unsourced() && !s.values[1].unsourced() && s.values[2].unsourced());
+        assert_eq!(s.values[3].probe.as_ref().map(|p| p.measure), Some(Measure::Rise), "a value can say how to measure it in play");
     }
 
     #[test]

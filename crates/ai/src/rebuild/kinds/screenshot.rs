@@ -118,15 +118,15 @@ impl Check for ScreenshotCheck {
 }
 
 /// Absolute capture parameters and the paths used to read back its artifacts.
-struct RuntimeCapture {
-    params: Value,
+pub(super) struct RuntimeCapture {
+    pub(super) params: Value,
     shot: PathBuf,
     tree: PathBuf,
 }
 
 /// Normalize workspace-relative paths against this process's current directory. A selected local
 /// executable already includes the app path; only bare runner names are searched on PATH.
-fn capture_request(
+pub(super) fn capture_request(
     app: &Path,
     program: &Path,
     args: &[String],

@@ -77,11 +77,13 @@ fn on_screen(x: i16, y: i16, width: u32, height: u32, screen_width: u16, screen_
     Some((left, top, shown_width, shown_height))
 }
 
-pub(super) fn capture(pid: u32, app_name: Option<&str>) -> Result<WindowShot, ToolError> {
+/// The program's window on the screen: the connection, the screen, the window and what was
+/// read about it.
+fn find(pid: u32, app_name: Option<&str>) -> Result<(RustConnection, x11rb::protocol::xproto::Screen, Window, Candidate), ToolError> {
     let (conn, screen) = connect()?;
     let screen = conn.setup().roots.get(screen).cloned().ok_or_else(|| x_error("it has no such screen"))?;
     let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).map_err(x_error)?.reply().map(|r| r.atom).map_err(x_error);
-    let (client_list, wm_pid, wm_name, utf8) = (atom("_NET_CLIENT_LIST")?, atom("_NET_WM_PID")?, atom("_NET_WM_NAME")?, atom("UTF8_STRING")?);
+    let (client_list, wm_pid) = (atom("_NET_CLIENT_LIST")?, atom("_NET_WM_PID")?);
     let listed = property(&conn, screen.root, client_list, AtomEnum::WINDOW, u32::try_from(MAX_WINDOWS).unwrap_or(u32::MAX))
         .and_then(|p| p.value32().map(Iterator::collect::<Vec<_>>))
         .unwrap_or_default();
@@ -101,7 +103,7 @@ pub(super) fn capture(pid: u32, app_name: Option<&str>) -> Result<WindowShot, To
         })
         .collect();
     let candidates: Vec<Candidate> = windows.iter().map(|(_, c)| c.clone()).collect();
-    let Some((id, chosen)) = choose(&candidates, pid, app_name).and_then(|i| windows.get(i)) else {
+    let Some((id, chosen)) = choose(&candidates, pid, app_name).and_then(|i| windows.get(i)).cloned() else {
         let missing = no_window();
         return Err(if on_wayland() {
             missing.with_remediation("Give it longer to start (wait_secs). On Wayland only windows drawn through XWayland can be pictured; a program that draws for Wayland itself can't be yet.")
@@ -109,10 +111,58 @@ pub(super) fn capture(pid: u32, app_name: Option<&str>) -> Result<WindowShot, To
             missing
         });
     };
-    let at = conn.translate_coordinates(*id, screen.root, 0, 0).map_err(x_error)?.reply().map_err(|e| gone_or(e, x_error))?;
+    Ok((conn, screen, id, chosen))
+}
+
+/// Raise the program's window and give it the keyboard focus: asked of the window manager
+/// (`_NET_ACTIVE_WINDOW`), and set directly for a display without one.
+pub(super) fn focus(pid: u32, app_name: Option<&str>) -> bool {
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConfigureWindowAux, EventMask, InputFocus, StackMode};
+    let Ok((conn, screen, id, _)) = find(pid, app_name) else { return false };
+    let Ok(active) = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").map_err(drop).and_then(|c| c.reply().map_err(drop)).map(|r| r.atom) else {
+        return false;
+    };
+    // Source 2: a pager or tool acting for the person, which window managers honour.
+    let ask = ClientMessageEvent::new(32, id, active, [2, x11rb::CURRENT_TIME, 0, 0, 0]);
+    // Each request is checked: the X server reports a refusal (a window that can't take the
+    // focus) only when asked.
+    let sent = conn.send_event(false, screen.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask).is_ok_and(|c| c.check().is_ok());
+    let raised = conn.configure_window(id, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE)).is_ok_and(|c| c.check().is_ok());
+    let focused = conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME).is_ok_and(|c| c.check().is_ok());
+    sent && raised && focused
+}
+
+/// Whether the program's window has the keyboard focus: it's the window manager's active window,
+/// or the X server's focus is on it or inside it. `None` when that can't be asked.
+pub(super) fn has_focus(pid: u32, app_name: Option<&str>) -> Option<bool> {
+    let (conn, screen, id, _) = find(pid, app_name).ok()?;
+    let active = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok()?.reply().ok()?.atom;
+    let is_active = property(&conn, screen.root, active, AtomEnum::WINDOW, 1).and_then(|p| p.value32().and_then(|mut v| v.next())).is_some_and(|w| w == id);
+    if is_active {
+        return Some(true);
+    }
+    // Without a window manager the focus is set directly; it may sit on a child of the window.
+    let mut at = conn.get_input_focus().ok()?.reply().ok()?.focus;
+    for _ in 0..16 {
+        if at == id {
+            return Some(true);
+        }
+        if at == screen.root || at == x11rb::NONE {
+            return Some(false);
+        }
+        at = conn.query_tree(at).ok()?.reply().ok()?.parent;
+    }
+    Some(false)
+}
+
+pub(super) fn capture(pid: u32, app_name: Option<&str>) -> Result<WindowShot, ToolError> {
+    let (conn, screen, id, chosen) = find(pid, app_name)?;
+    let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).map_err(x_error)?.reply().map(|r| r.atom).map_err(x_error);
+    let (wm_name, utf8) = (atom("_NET_WM_NAME")?, atom("UTF8_STRING")?);
+    let at = conn.translate_coordinates(id, screen.root, 0, 0).map_err(x_error)?.reply().map_err(|e| gone_or(e, x_error))?;
     let (x, y, width, height) = on_screen(at.dst_x, at.dst_y, chosen.width, chosen.height, screen.width_in_pixels, screen.height_in_pixels)
         .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "The program's window is off the screen, so it can't be pictured."))?;
-    let (image, visual) = Image::get(&conn, *id, x, y, width, height)
+    let (image, visual) = Image::get(&conn, id, x, y, width, height)
         .map_err(|e| gone_or(e, |e| ToolError::new(ErrorCode::ProgramFailed, format!("Couldn't picture the window: {e}"))))?;
     let layout = screen
         .allowed_depths
@@ -128,11 +178,19 @@ pub(super) fn capture(pid: u32, app_name: Option<&str>) -> Result<WindowShot, To
             rgba.extend([r.to_be_bytes()[0], g.to_be_bytes()[0], b.to_be_bytes()[0], u8::MAX]);
         }
     }
-    let title = property(&conn, *id, wm_name, utf8, 1024)
-        .or_else(|| property(&conn, *id, AtomEnum::WM_NAME.into(), AtomEnum::ANY, 1024))
+    let title = property(&conn, id, wm_name, utf8, 1024)
+        .or_else(|| property(&conn, id, AtomEnum::WM_NAME.into(), AtomEnum::ANY, 1024))
         .map(|p| String::from_utf8_lossy(&p.value).into_owned())
         .unwrap_or_default();
-    Ok(WindowShot { title, app: chosen.app.clone(), width: width.into(), height: height.into(), rgba })
+    Ok(WindowShot {
+        title,
+        app: chosen.app.clone(),
+        x: i32::from(at.dst_x) + i32::from(x),
+        y: i32::from(at.dst_y) + i32::from(y),
+        width: width.into(),
+        height: height.into(),
+        rgba,
+    })
 }
 
 #[cfg(test)]
