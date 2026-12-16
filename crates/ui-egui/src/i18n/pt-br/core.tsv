@@ -1545,3 +1545,8 @@ Stop Ghidra's analysis	Parar a análise do Ghidra
 
 # Saved-builder notice: English until native-speaker review.
 The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.	The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.
+Capture a screen state	Capturar um estado da tela
+Crashes of an app	Falhas de um aplicativo
+Press keys	Pressionar teclas
+Read the screen's controls	Ler os controles da tela
+Type text	Digitar texto
