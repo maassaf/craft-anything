@@ -708,7 +708,11 @@ name Xcode, matching the guided step. The guidance strings are unit-tested; no l
 install or macOS run was performed for this copy change.
 
 Checked with isolated registry and SDK fixtures and with a native Fedora install of Unreal
-5.8.4. On Windows, Visual Studio C++ readiness also checks instances registered in
+5.8.4. On Windows, engines are also found through the Epic Games Launcher's records: its
+`LauncherInstalled.dat`, the per-install `Manifests\*.item` files, and the rebuilt launcher's
+`%LOCALAPPDATA%\com.epicgames.eglv2\installations.jsonl` and default
+`%USERPROFILE%\Epic Games` folder (#2980; fixtures only, not run against an engine the rebuilt
+launcher installed). Visual Studio C++ readiness also checks instances registered in
 `%ProgramData%\Microsoft\VisualStudio\Packages\_Instances\*\state.json` and explicit developer
 environment roots (`VSINSTALLDIR`, `VCINSTALLDIR`, `VCToolsInstallDir`), requiring `cl.exe`
 under an MSVC toolset's `bin` tree rather than an empty `VC/Tools/MSVC` or version folder; checked with isolated
