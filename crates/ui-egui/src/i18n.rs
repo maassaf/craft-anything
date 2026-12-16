@@ -47,16 +47,21 @@ pub static LANGUAGES: &[LangInfo] = &[
     LangInfo { code: "tr", name: "Türkçe", source: catalog!("tr") },
     LangInfo { code: "th", name: "ไทย", source: catalog!("th") },
     LangInfo { code: "et", name: "Eesti", source: catalog!("et") },
+    LangInfo { code: "he", name: "עברית", source: catalog!("he") },
 ];
 
-/// Match a locale to a registered UI language. An explicit script wins over the region.
-pub fn language_from_tag(tag: &str) -> Option<&'static str> {
+/// Match a locale against `langs`. An explicit script wins over the region, and legacy `iw`
+/// normalizes to `he`.
+pub fn language_from_tag_in(tag: &str, langs: &[LangInfo]) -> Option<&'static str> {
     let tag = tag.trim().split(['.', '@']).next().unwrap_or_default().replace('_', "-").to_ascii_lowercase();
-    if let Some(lang) = LANGUAGES.iter().find(|l| l.code == tag) {
+    if let Some(lang) = langs.iter().find(|l| l.code == tag) {
         return Some(lang.code);
     }
     let mut parts = tag.split('-');
-    let primary = parts.next()?;
+    let primary = match parts.next()? {
+        "iw" => "he",
+        other => other,
+    };
     match primary {
         "zh" => {
             let parts: Vec<_> = parts.take_while(|p| p.len() != 1).collect();
@@ -71,8 +76,13 @@ pub fn language_from_tag(tag: &str) -> Option<&'static str> {
             }
         }
         "pt" => Some("pt-br"),
-        _ => LANGUAGES.iter().find(|l| l.code == primary).map(|l| l.code),
+        _ => langs.iter().find(|l| l.code == primary).map(|l| l.code),
     }
+}
+
+/// Match a locale to a registered UI language. An explicit script wins over the region.
+pub fn language_from_tag(tag: &str) -> Option<&'static str> {
+    language_from_tag_in(tag, LANGUAGES)
 }
 
 fn preferred_language(tags: impl IntoIterator<Item = impl AsRef<str>>) -> &'static str {
@@ -91,9 +101,15 @@ fn system_language() -> &'static str {
     }
 }
 
-fn current() -> &'static RwLock<(String, HashMap<String, String>)> {
-    static CUR: OnceLock<RwLock<(String, HashMap<String, String>)>> = OnceLock::new();
-    CUR.get_or_init(|| RwLock::new(("en".into(), HashMap::new())))
+struct Catalog {
+    code: String,
+    rtl: bool,
+    map: HashMap<String, String>,
+}
+
+fn current() -> &'static RwLock<Catalog> {
+    static CUR: OnceLock<RwLock<Catalog>> = OnceLock::new();
+    CUR.get_or_init(|| RwLock::new(Catalog { code: "en".into(), rtl: false, map: HashMap::new() }))
 }
 
 fn parse(source: &str) -> HashMap<String, String> {
@@ -110,20 +126,60 @@ fn parse(source: &str) -> HashMap<String, String> {
 pub fn set_language(code: &str) {
     let code = if code.trim().is_empty() { system_language() } else { language_from_tag(code).unwrap_or("en") };
     let lang = LANGUAGES.iter().find(|l| l.code == code);
+    let resolved = lang.map(|l| l.code).unwrap_or("en");
     let map = lang.map(|l| parse(l.source)).unwrap_or_default();
+    let rtl = is_rtl_code(resolved);
     if let Ok(mut g) = current().write() {
-        *g = (lang.map(|l| l.code).unwrap_or("en").to_string(), map);
+        *g = Catalog { code: resolved.to_string(), rtl, map };
+    }
+}
+
+/// Activate a language code and TSV catalog directly without registering it in [`LANGUAGES`].
+/// Used by RTL UI tests before a locale catalog is shipped.
+pub(crate) fn set_custom_catalog(code: &str, source: &str) {
+    let tag = code.trim().split(['.', '@']).next().unwrap_or_default().replace('_', "-").to_ascii_lowercase();
+    let normalized = if tag == "iw" {
+        "he".to_string()
+    } else if let Some(rest) = tag.strip_prefix("iw-") {
+        format!("he-{rest}")
+    } else {
+        tag
+    };
+    let rtl = is_rtl_code(&normalized);
+    if let Ok(mut g) = current().write() {
+        *g = Catalog { code: normalized, rtl, map: parse(source) };
     }
 }
 
 pub fn language() -> String {
-    current().read().map(|g| g.0.clone()).unwrap_or_else(|_| "en".into())
+    current().read().map(|g| g.code.clone()).unwrap_or_else(|_| "en".into())
+}
+
+/// Whether `code` names a right-to-left script or language (accepting legacy `iw` tags as Hebrew
+/// and honoring explicit ISO 15924 script subtags before language defaults).
+pub fn is_rtl_code(code: &str) -> bool {
+    let tag = code.trim().split(['.', '@']).next().unwrap_or_default().replace('_', "-").to_ascii_lowercase();
+    let mut parts = tag.split('-');
+    let base = parts.next().unwrap_or("");
+    if base == "x" {
+        return false;
+    }
+    let next = parts.find(|p| !(p.len() == 3 && p.bytes().all(|b| b.is_ascii_alphabetic())));
+    if let Some(script) = next.filter(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphabetic())) {
+        return matches!(script, "arab" | "hebr" | "nkoo" | "rohg" | "syrc" | "thaa" | "yezi");
+    }
+    matches!(base, "ar" | "ckb" | "dv" | "fa" | "he" | "iw" | "ps" | "sd" | "ug" | "ur" | "yi")
+}
+
+/// Whether the active UI language uses right-to-left script direction.
+pub fn is_rtl() -> bool {
+    current().read().map(|g| g.rtl).unwrap_or(false)
 }
 
 /// Translate a UI string.
 pub fn tr(s: &str) -> String {
     match current().read() {
-        Ok(g) => g.1.get(s).cloned().unwrap_or_else(|| s.to_string()),
+        Ok(g) => g.map.get(s).cloned().unwrap_or_else(|| s.to_string()),
         Err(_) => s.to_string(),
     }
 }
@@ -176,6 +232,11 @@ mod tests {
         assert_eq!(language_from_tag("tr-TR"), Some("tr"));
         assert_eq!(language_from_tag("th-TH"), Some("th"));
         assert_eq!(language_from_tag("th_TH.UTF-8"), Some("th"));
+        assert_eq!(language_from_tag("he"), Some("he"));
+        assert_eq!(language_from_tag("he-IL"), Some("he"));
+        assert_eq!(language_from_tag("iw"), Some("he"));
+        assert_eq!(language_from_tag("iw-IL"), Some("he"));
+        assert_eq!(language_from_tag("iw_IL.UTF-8"), Some("he"));
         assert_eq!(preferred_language(["de-DE", "zh-HK"]), "de");
         assert_eq!(preferred_language(["sv-SE", "vi-VN", "en-US"]), "vi");
         assert_eq!(preferred_language(["en-US", "zh-CN"]), "en");
@@ -195,7 +256,7 @@ mod tests {
         let mut catalogs = Vec::new();
         for lang in LANGUAGES
             .iter()
-            .filter(|l| matches!(l.code, "zh-hans" | "zh-hant" | "ru" | "ko" | "cs" | "de" | "ka" | "es" | "it" | "vi" | "pt-br" | "tr" | "th" | "et"))
+            .filter(|l| matches!(l.code, "zh-hans" | "zh-hant" | "ru" | "ko" | "cs" | "de" | "ka" | "es" | "it" | "vi" | "pt-br" | "tr" | "th" | "et" | "he"))
         {
             let mut keys = std::collections::BTreeSet::new();
             for (i, line) in lang.source.lines().enumerate() {
@@ -235,5 +296,30 @@ mod tests {
                 assert_eq!(holes(k), holes(v), "{}: {k:?}", l.code);
             }
         }
+    }
+
+    #[test]
+    fn rtl_detection_and_legacy_iw_normalization() {
+        let with_he = [LangInfo { code: "en", name: "English", source: "" }, LangInfo { code: "he", name: "עברית", source: "Settings\tהגדרות\n" }];
+        assert_eq!(language_from_tag_in("he", &with_he), Some("he"));
+        assert_eq!(language_from_tag_in("he-IL", &with_he), Some("he"));
+        assert_eq!(language_from_tag_in("iw", &with_he), Some("he"));
+        assert_eq!(language_from_tag_in("iw-IL", &with_he), Some("he"));
+        assert_eq!(language_from_tag_in("iw_IL.UTF-8", &with_he), Some("he"));
+        assert!(is_rtl_code("he"));
+        assert!(is_rtl_code("iw"));
+        assert!(is_rtl_code("iw-IL"));
+        assert!(is_rtl_code("he-Hebr-IL"));
+        assert!(is_rtl_code("he-u-nu-latn"));
+        assert!(is_rtl_code("ckb"));
+        assert!(is_rtl_code("ku-Arab-IQ"));
+        assert!(!is_rtl_code("ku"));
+        assert!(!is_rtl_code("ku-Latn-TR"));
+        assert!(!is_rtl_code("sd-Deva-IN"));
+        assert!(!is_rtl_code("en-x-hebr"));
+        assert!(!is_rtl_code("en-u-nu-arab"));
+        assert!(!is_rtl_code("x-Arab"));
+        assert!(!is_rtl_code("x-Hebr"));
+        assert!(!is_rtl_code("en"));
     }
 }

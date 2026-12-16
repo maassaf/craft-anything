@@ -609,6 +609,7 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
         s.spacing.tooltip_width = 320.0;
         s.interaction.tooltip_delay = 0.3;
     });
+    ctx.all_styles_mut(|s| s.right_to_left = crate::i18n::is_rtl());
 }
 
 #[cfg(test)]

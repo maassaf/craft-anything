@@ -49,6 +49,14 @@ pub mod usage;
 pub mod widgets;
 pub mod workbench;
 
+#[doc(hidden)]
+pub mod testing {
+    /// Activate an inline TSV catalog and language code without registering it in `i18n::LANGUAGES`.
+    pub fn set_custom_catalog(code: &str, source: &str) {
+        crate::i18n::set_custom_catalog(code, source);
+    }
+}
+
 use craft_anything_ai::{AgentEvent, AiHub, BackendConfig, BackendEntry, BackendOptions, Conversation, Detected};
 use craft_anything_engine::evidence::{ErrorCode, Evidence, ToolError, Unknown};
 use craft_anything_engine::tools::site_sign_in::{self, SIGN_IN_TOOL, SIGN_OUT_TOOL};
@@ -756,6 +764,7 @@ pub struct CraftApp {
     view_dirty: bool,
     last_view: Option<Instant>,
     applied_theme: Option<ThemeKind>,
+    applied_language: String,
     /// The system's light or dark appearance, read each frame: the System theme follows it.
     system_theme: Option<egui::Theme>,
     started: bool,
@@ -897,6 +906,7 @@ impl CraftApp {
             view_dirty: true,
             last_view: None,
             applied_theme: None,
+            applied_language: String::new(),
             system_theme: None,
             started: false,
         };
@@ -2571,6 +2581,13 @@ impl CraftApp {
         if self.applied_theme != Some(want) {
             theme::apply(ctx, want);
             self.applied_theme = Some(want);
+        }
+        let want_lang = i18n::language();
+        let want_rtl = i18n::is_rtl();
+        if self.applied_language != want_lang || ctx.global_style().right_to_left != want_rtl {
+            theme::install_fonts(ctx);
+            ctx.all_styles_mut(|s| s.right_to_left = want_rtl);
+            self.applied_language = want_lang;
         }
         self.take_finished_jobs();
         if let Some(url) = self.open_url.take() {
