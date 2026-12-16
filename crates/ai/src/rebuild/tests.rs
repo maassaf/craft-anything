@@ -247,6 +247,17 @@ fn site_dir_prefers_build_output() {
     assert_eq!(site_dir(d.path()), Some(d.path().join("dist")));
 }
 
+/// [`super::built_program`] with no Cargo environment, so a developer's `CARGO_TARGET_DIR` or
+/// Cargo home can't change what these tests find.
+fn built_program(app: &Path) -> Option<PathBuf> {
+    craft_anything_engine::outputs::built_program_in(app, &craft_anything_engine::outputs::CargoEnv::default())
+}
+
+/// [`super::launch`] with no Cargo environment, for the same reason.
+fn launch(app: &Path, godot: Option<&Path>) -> Option<(PathBuf, Vec<String>)> {
+    craft_anything_engine::outputs::launch_in(app, godot, &craft_anything_engine::outputs::CargoEnv::default())
+}
+
 #[test]
 fn built_program_finds_the_cargo_output_only() {
     let d = tempfile::tempdir().unwrap();

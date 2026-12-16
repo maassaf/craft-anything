@@ -1094,7 +1094,7 @@ mod tests {
         let other = shared.join(exe("other-project"));
         std::fs::write(&other, b"other").unwrap();
         mark_program(&other);
-        assert_eq!(crate::outputs::built_program(&app), Some(program.clone()), "the named external program is found");
+        assert_eq!(crate::outputs::built_program_in(&app, &CargoEnv::default()), Some(program.clone()), "the named external program is found");
 
         let pin = create(&ws, PinMode::Frozen, None, None, &mut |_, _| true).unwrap();
         let copy = pin.app_dir(&ws).join(PIN_PROGRAM).join(exe("pin-probe"));
@@ -1121,7 +1121,7 @@ mod tests {
         assert!(!copy.join("target/release/deps").exists(), "compiler output stays behind");
         assert!(!copy.join("target/release/snake.pdb").exists() && !copy.join("target/release/.cargo-lock").exists(), "and so do debug symbols");
         assert!(!copy.join(".git").exists());
-        assert_eq!(crate::outputs::built_program(&copy), Some(copy.join("target/release").join(exe("snake"))));
+        assert_eq!(crate::outputs::built_program_in(&copy, &CargoEnv::default()), Some(copy.join("target/release").join(exe("snake"))));
         assert_eq!(list(&ws), vec![pin.clone()]);
 
         // The project's build changes; the pin doesn't.
@@ -1217,7 +1217,7 @@ mod tests {
         let pin = create(&ws, PinMode::Light, Some("  Playable  "), None, &mut |_, _| true).unwrap();
         assert_eq!((pin.name.as_str(), pin.bytes, pin.shared_bytes), ("Playable", size.light_bytes, 15));
         let copy = pin.app_dir(&ws);
-        assert_eq!(crate::outputs::built_program(&copy), Some(copy.join("target/release").join(exe("snake"))));
+        assert_eq!(crate::outputs::built_program_in(&copy, &CargoEnv::default()), Some(copy.join("target/release").join(exe("snake"))));
         assert_eq!(list(&ws), vec![pin.clone()]);
 
         // What a program can write to, its program and its code are its own.

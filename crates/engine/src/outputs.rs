@@ -64,7 +64,7 @@ impl CargoEnv {
 }
 
 /// [`built_program`] with the environment given.
-fn built_program_in(app: &Path, env: &CargoEnv) -> Option<PathBuf> {
+pub fn built_program_in(app: &Path, env: &CargoEnv) -> Option<PathBuf> {
     if !app.join("Cargo.toml").is_file() {
         return None;
     }
