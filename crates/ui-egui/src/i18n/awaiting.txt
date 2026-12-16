@@ -146,6 +146,9 @@ the engine store
 a standard install folder
 an unpacked copy
 Ghidra {version}: {path}, from {source}.
+Show its work as it happens (ACP)
+Runs it in its ACP mode, so each step shows while it works instead of only the finished answer. Over ACP it uses the model in its own profile, not the model picked here: the chat says which model it reports. ACP is new with this agent, so please report anything that goes wrong. Applies to new chats and builds.
+Set how an AI shows its work
 Some searches didn't finish, so something may be missing: {searches}.
 coding agents other than OpenCode
 the server at {address}

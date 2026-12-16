@@ -2416,6 +2416,128 @@ fn openrouter_asks_again_for_an_answer_the_key_can_afford() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+/// Hermes's ACP switch (#1688): off for a config that never set it, saved and read back once it's
+/// turned on, and saved as no setting at all when it's turned off again.
+#[test]
+fn hermes_acp_switch_saves_reloads_and_keeps_the_default() {
+    let (h, dir) = hub();
+    let hermes = BackendConfig { name: "Hermes".into(), kind: BackendKind::AgentCli, model: "hermes".into(), base_url: None, ssh_host: None, enabled: true };
+    h.add_backend(hermes.clone(), None).unwrap();
+    let path = dir.path().join("config.toml");
+    let saved = || AiConfig::from_settings(&Settings::load_from(&path)).get("Hermes").unwrap().options.clone();
+    assert!(crate::acp_switch(&hermes), "Settings offers the switch for Hermes");
+    assert_eq!(saved().acp, None, "an existing config is unchanged");
+    assert!(!crate::acp_on(&hermes, Some(&saved())), "Hermes stays one-shot by default");
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("acp"), "nothing is written for the default");
+
+    assert!(h.set_acp("Hermes", true).unwrap());
+    assert_eq!(saved().acp, Some(true));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("acp = true"), "the same key the issue sets by hand");
+    assert!(crate::acp_on(&hermes, Some(&saved())));
+    assert!(crate::acp_on(&hermes, h.options().get("Hermes")), "the hub reads what was saved");
+
+    assert!(h.set_acp("Hermes", false).unwrap());
+    assert_eq!(saved().acp, None, "off is the usual way again, not a new setting");
+    assert!(!h.set_acp("Nobody", true).unwrap(), "only a configured backend");
+
+    // Only agents with an ACP mode; Copilot, which requires it, keeps an explicit off.
+    let codex = BackendConfig { name: "Codex".into(), model: "codex".into(), ..hermes.clone() };
+    h.add_backend(codex.clone(), None).unwrap();
+    assert!(h.set_acp("Codex", true).unwrap_err().message.contains("has no ACP mode"));
+    assert!(!crate::acp_switch(&codex));
+    let copilot = BackendConfig { name: "Copilot".into(), model: "copilot".into(), ..hermes };
+    h.add_backend(copilot.clone(), None).unwrap();
+    assert!(!crate::acp_switch(&copilot), "Copilot always uses ACP: no switch");
+    assert!(h.set_acp("Copilot", true).unwrap());
+    assert_eq!(h.options()["Copilot"].acp, None);
+    assert!(h.set_acp("Copilot", false).unwrap());
+    assert_eq!(h.options()["Copilot"].acp, Some(false));
+}
+
+/// With the switch on, a stand-in `hermes acp` shows each step while it works, the feed names the
+/// model Hermes reported, and Stop ends the turn (#1688).
+#[cfg(unix)]
+#[test]
+fn hermes_over_acp_shows_progress_names_its_model_and_stops() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, dir) = hub();
+    let program = dir.path().join("hermes");
+    let oneshot = dir.path().join("oneshot");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" != acp ]; then printf '%s\n' "$@" > {oneshot}; exit 9; fi
+IFS= read -r init
+echo '{{"jsonrpc":"2.0","id":1,"result":{{}}}}'
+IFS= read -r new
+echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s1","models":{{"currentModelId":"nous/hermes-test","availableModels":[]}}}}}}'
+IFS= read -r prompt
+echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read main.rs","status":"in_progress"}}}}}}'
+echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Working on it"}}}}}}}}'
+while IFS= read -r line; do
+  case "$line" in *session/cancel*) echo '{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"cancelled"}}}}'; break;; esac
+done
+"#,
+        oneshot = ssh::shell_quote(&oneshot.display().to_string())
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cfg = BackendConfig { name: "Hermes".into(), kind: BackendKind::AgentCli, model: "hermes".into(), base_url: None, ssh_host: None, enabled: true };
+    h.add_backend_with(BackendEntry { config: cfg, options: BackendOptions { command: Some(program.display().to_string()), ..Default::default() } }, None)
+        .unwrap();
+    assert!(h.set_acp("Hermes", true).unwrap());
+
+    let mut conversation = h.start(Some("Hermes"), false).unwrap();
+    conversation.send("what does it do?");
+    let collect_until = |conversation: &mut Box<dyn crate::Conversation>, events: &mut Vec<AgentEvent>, done: &dyn Fn(&[AgentEvent]) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(events) {
+            assert!(Instant::now() < deadline, "timed out: {events:?}");
+            events.extend(conversation.poll());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mut events = Vec::new();
+    collect_until(&mut conversation, &mut events, &|e| {
+        e.iter().any(|e| matches!(e, AgentEvent::ToolStarted { tool, .. } if tool == "Read main.rs"))
+            && e.iter().any(|e| matches!(e, AgentEvent::TextDelta { text } if text == "Working on it"))
+    });
+    assert!(conversation.is_busy(), "the steps arrive while the turn is still running");
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::TurnDone { .. })), "{events:?}");
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Status { text } if text.contains("is using nous/hermes-test") && text.contains("own profile"))),
+        "the model Hermes reported is named: {events:?}"
+    );
+
+    conversation.stop();
+    collect_until(&mut conversation, &mut events, &|e| e.iter().any(|e| matches!(e, AgentEvent::TurnDone { .. })));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Status { text } if text == "Stopped.")), "{events:?}");
+    assert!(!oneshot.exists(), "the switch runs `hermes acp`, never the one-shot mode");
+}
+
+/// A Hermes session that doesn't name its model is said to use its profile's, not given one.
+#[test]
+fn hermes_over_acp_without_a_model_says_so_rather_than_guessing() {
+    let mcp = cli_agents::McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+    let mut core = cli_agents::acp::AcpCore::new("Hermes", "hermes", "Hermes Agent", std::env::temp_dir(), mcp.clone(), None);
+    core.start();
+    core.line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+    let out = core.line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#);
+    let notes: Vec<String> = out
+        .into_iter()
+        .filter_map(|o| match o {
+            cli_agents::acp::Out::Event(AgentEvent::Status { text }) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, ["Hermes Agent didn't say which model it's using: it uses the one in its own profile, not the model picked here."]);
+    // Other agents' feeds are unchanged.
+    let mut other = cli_agents::acp::AcpCore::new("Gemini", "gemini-cli", "Gemini CLI", std::env::temp_dir(), mcp, None);
+    other.start();
+    other.line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+    let out = other.line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#);
+    assert!(!out.iter().any(|o| matches!(o, cli_agents::acp::Out::Event(AgentEvent::Status { .. }))));
+}
+
 /// The answer bound a request sent, in whichever field it went.
 fn sent_bound(body: &Value) -> Option<u64> {
     body.get("max_tokens").or_else(|| body.get("max_completion_tokens")).and_then(Value::as_u64)

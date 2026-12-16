@@ -49,6 +49,32 @@ fn claude_code_default_clears_the_model_without_discovery() {
     }
 }
 
+/// `ai acp` reads and sets Hermes's ACP mode (#1688): off by default, written as `acp = true`
+/// when on, and nothing again when off; an agent without an ACP mode is refused.
+#[test]
+fn ai_acp_switches_hermes_and_keeps_the_default() {
+    let cfg = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| cli(args, cfg.path());
+    assert!(run(&["ai", "add", "Hermes", "--kind", "agent_cli", "--model", "hermes"]).success);
+    let read = || {
+        let output = run(&["ai", "acp", "Hermes", "--format", "json"]);
+        assert!(output.success);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(read(), json!({"name": "Hermes", "acp": false, "switch": true}));
+    let saved = || std::fs::read_to_string(cfg.path().join("config.toml")).unwrap();
+    assert!(!saved().contains("acp"), "{}", saved());
+    assert!(run(&["ai", "acp", "Hermes", "on"]).success);
+    assert!(saved().contains("acp = true"), "{}", saved());
+    assert_eq!(read()["acp"], true);
+    assert!(run(&["ai", "acp", "Hermes", "off"]).success);
+    assert!(!saved().contains("acp"), "{}", saved());
+    assert!(run(&["ai", "add", "Claude Code", "--kind", "agent_cli", "--model", "claude-code"]).success);
+    assert_eq!(run(&["ai", "acp", "Claude Code", "on"]).code, Some(1));
+    assert_eq!(run(&["ai", "acp", "Nobody"]).code, Some(1));
+    assert_eq!(run(&["ai", "acp", "Hermes", "maybe"]).code, Some(2));
+}
+
 #[test]
 fn commands_and_exit_codes() {
     let cfg = tempfile::tempdir().unwrap();

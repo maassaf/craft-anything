@@ -34,6 +34,11 @@ impl AgentAdapter for Hermes {
     fn streams_json(&self) -> bool {
         false
     }
+
+    /// `hermes -z` answers only at the end; `hermes acp` reports each step as it runs (#1688).
+    fn acp_switch(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

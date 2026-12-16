@@ -1837,6 +1837,15 @@ Owner: open · Status: in progress
 - [ ] Devin over ACP: `devin acp` asks the host to `authenticate` (`meta.api_key`) before
       `session/new`, so the backend's stored key is sent — claimed: NibrasAz7, branch
       feature/r2.2-devin-agent
+- [x] Hermes's ACP mode (`hermes acp`) is a switch on its card in Settings → AI and `ai acp <name>
+      on|off` in the CLI, saved as the same `acp` option (off, the default, is saved as nothing),
+      so its steps show while it works (#1688). Over ACP Hermes uses its own profile's model: the
+      feed names the model its session reports, or says it didn't name one (claimed:
+      ilijachrchev, branch feature/1688-hermes-acp-switch)
+- [ ] Pass the model picked in Craft Anything to Hermes over ACP (today it uses its profile's,
+      #1688, #460), once Hermes's ACP mode says how it takes one; and run `hermes acp` live with a
+      real Hermes, which hasn't been done here
+- [ ] An MCP tool for an agent's ACP switch (only the app and `ai acp` set it today)
 
 **Finding them:**
 - [ ] #105, #135, #259, #385 and #423 predate 0.3.0, which looks in more places, and came through

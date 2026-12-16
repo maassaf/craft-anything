@@ -648,6 +648,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
     let (mut choose_program, mut usual_program, mut use_program) = (None, None, None);
     let mut check_agent = None;
     let mut save_folder = None;
+    let mut save_acp = None;
     let mut test = None;
     // Taken out while the rows borrow the app, and put back after them.
     let mut folder_drafts = std::mem::take(&mut app.folder_inputs);
@@ -753,6 +754,21 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         if r.lost_focus() && text.trim() != saved {
                             save_folder = Some((b.name.clone(), text.trim().to_string()));
                         }
+                        ui.add_space(theme::space::XS);
+                    }
+                    // Its ACP mode (Hermes: `hermes acp`), which shows each step as it runs instead
+                    // of only the finished answer (#1688). Saved like its other options.
+                    if craft_anything_ai::acp_switch(b) {
+                        let mut on = craft_anything_ai::acp_on(b, app.backend_options.get(&b.name));
+                        ui.add_space(theme::space::XS);
+                        if widgets::toggle(ui, &mut on, "Show its work as it happens (ACP)").changed() {
+                            save_acp = Some((b.name.clone(), on));
+                        }
+                        ui.label(
+                            RichText::new(tr("Runs it in its ACP mode, so each step shows while it works instead of only the finished answer. Over ACP it uses the model in its own profile, not the model picked here: the chat says which model it reports. ACP is new with this agent, so please report anything that goes wrong. Applies to new chats and builds."))
+                                .color(t.text_faint)
+                                .size(theme::CAPTION),
+                        );
                         ui.add_space(theme::space::XS);
                     }
                     // How hard it thinks: every Claude level for Claude, OpenAI's for the OpenAI-style APIs.
@@ -1138,6 +1154,9 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
     }
     if let Some((name, folder)) = save_folder {
         app.set_agent_folder(&name, Some(folder));
+    }
+    if let Some((name, on)) = save_acp {
+        app.set_agent_acp(&name, on);
     }
     if let Some(name) = pick_model {
         app.pick_model(&name);
@@ -2253,6 +2272,65 @@ mod tests {
         });
         let text = ai_text(&mut app);
         assert!(!text.contains("someone@example.com"), "{text}");
+    }
+
+    /// #1688: Hermes's card has a switch for its ACP mode, off for a config that never set it,
+    /// whose help says what changes; turning it on saves through the hub like its other options.
+    /// Other agents get no switch.
+    #[test]
+    fn hermes_acp_switch_is_shown_off_by_default_and_saves() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let mut app = demo::app(demo::engine(craft_anything_engine::Mode::Experienced, true));
+        let agent = |name: &str, model: &str| BackendConfig {
+            name: name.into(),
+            kind: BackendKind::AgentCli,
+            model: model.into(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
+        };
+        app.hub.add_backend(agent("Hermes", "hermes"), None).unwrap();
+        app.hub.add_backend(agent("Codex", "codex"), None).unwrap();
+        app.backends = app.hub.backends();
+        app.backend_options = app.hub.options();
+        let label = "Show its work as it happens (ACP)";
+        let text = ai_text(&mut app);
+        assert_eq!(text.matches(label).count(), 1, "only Hermes has the switch: {text}");
+        assert!(text.contains("uses the model in its own profile, not the model picked here"), "{text}");
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 1400.0)).build_ui_state(
+            move |ui, app: &mut CraftApp| {
+                if !ready {
+                    CraftApp::setup_context(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| ai(app, ui));
+            },
+            app,
+        );
+        h.run_steps(3);
+        let switch = h.get_by_label(label);
+        assert_eq!(switch.accesskit_node().role(), egui::accesskit::Role::CheckBox);
+        assert_eq!(switch.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "off for an existing config");
+        switch.scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        let started = std::time::Instant::now();
+        while !h.state().jobs.list.is_empty() && started.elapsed() < std::time::Duration::from_secs(5) {
+            for finished in h.state_mut().jobs.poll() {
+                h.state_mut().handle_done(finished);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(h.state().hub.options()["Hermes"].acp, Some(true), "saved through the hub");
+        assert_eq!(h.state().backend_options["Hermes"].acp, Some(true), "and read back for the card");
+        h.run_steps(2);
+        assert_eq!(h.get_by_label(label).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     }
 
     /// The AI settings' text, drawn once.

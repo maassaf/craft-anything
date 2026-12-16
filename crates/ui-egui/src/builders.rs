@@ -375,6 +375,15 @@ impl CraftApp {
         });
     }
 
+    /// Turn an agent app's ACP mode on or off, so its steps show as it works (#1688).
+    pub fn set_agent_acp(&mut self, name: &str, on: bool) {
+        let (hub, name) = (self.hub.clone(), name.to_string());
+        self.jobs.spawn(tr("Set how an AI shows its work"), false, move |_| {
+            hub.set_acp(&name, on).map_err(|e| e.message)?;
+            Ok(crate::backends(&hub))
+        });
+    }
+
     /// Remove an AI and its stored key.
     pub fn remove_backend(&mut self, name: &str) {
         let (hub, name) = (self.hub.clone(), name.to_string());

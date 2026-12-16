@@ -43,6 +43,10 @@ pub const ACP_AGENTS: &[(&str, &[&str])] = &[
 /// arguments that picks it. Others keep the model they're set to.
 pub const ACP_MODEL_FLAGS: &[(&str, &str)] = &[("maki", "-m"), ("grok", "--model"), ("devin", "--model")];
 
+/// Agents whose ACP mode always uses the model in their own profile: the backend's model isn't
+/// passed. Once a session opens, the feed says which model the agent reported, or that it didn't.
+pub const ACP_OWN_MODEL_AGENTS: &[&str] = &["hermes"];
+
 /// Agents that ask the host to `authenticate` before a session opens, and the `authMethods` id
 /// the backend's stored key is sent under (`meta.api_key`). Other agents go straight to
 /// `session/new` — a stored key is never sent under an id the table doesn't list.
@@ -350,9 +354,24 @@ impl AcpCore {
             let params = json!({"sessionId": sid, "configId": id, "value": value});
             return vec![self.request("session/set_config_option", params, Pending::SetConfig)];
         }
+        let first = !self.ready;
         self.ready = true;
         self.session_has_history = self.opened_with_history;
-        self.flush()
+        let mut out = Vec::new();
+        if first && ACP_OWN_MODEL_AGENTS.contains(&self.agent.as_str()) {
+            out.push(Out::Event(AgentEvent::Status { text: self.own_model_note() }));
+        }
+        out.extend(self.flush());
+        out
+    }
+
+    /// Which model an agent that keeps its own ([`ACP_OWN_MODEL_AGENTS`]) said it's using, from the
+    /// session it opened; when it didn't say, that it uses its profile's, unnamed rather than guessed.
+    fn own_model_note(&self) -> String {
+        match self.current_model.trim() {
+            "" => format!("{} didn't say which model it's using: it uses the one in its own profile, not the model picked here.", self.agent_name),
+            model => format!("{} is using {model}, from its own profile.", self.agent_name),
+        }
     }
 
     /// `session/load` for a saved session the agent can take back, else `session/new`.

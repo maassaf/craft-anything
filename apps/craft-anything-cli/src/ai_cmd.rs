@@ -88,6 +88,14 @@ pub enum AiCommand {
     /// CLAUDE_CONFIG_DIR), so this AI uses another account: a full path or one under `~/`, on the
     /// computer it runs on. Leave the path out for its usual folder.
     Folder { name: String, path: Option<String> },
+    /// Show, or turn on or off, an agent app's ACP mode (Hermes: `hermes acp`), where it reports
+    /// each step while it works instead of answering only at the end. Over ACP Hermes uses the
+    /// model in its own profile, not the one set here. Leave `on`/`off` out to see it.
+    Acp {
+        name: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
     /// Set the model an AI uses (Claude Code, Codex: the model it's asked for); leave it out to list
     /// the ones it can use. `default` for Claude Code or Codex passes no model, so it uses the model
     /// its own settings name (which may be a custom model), rather than a built-in default.
@@ -587,6 +595,24 @@ pub fn ai(cli: &Cli, c: &AiCommand, f: Format) -> u8 {
             }
             Err(e) => fail(&e, f),
         },
+        AiCommand::Acp { name, state } => {
+            let result = match state.as_deref() {
+                Some(state) => hub.set_acp(name, state == "on"),
+                None => Ok(hub.config().get(name).is_some()),
+            };
+            match result {
+                Ok(true) => {
+                    let config = hub.config();
+                    let backend = config.get(name);
+                    let on = backend.is_some_and(|b| craft_anything_ai::acp_on(&b.config, Some(&b.options)));
+                    let offered = backend.is_some_and(|b| craft_anything_ai::acp_switch(&b.config));
+                    emit(&json!({"name": name, "acp": on, "switch": offered}), f);
+                    0
+                }
+                Ok(false) => fail(&ToolError::invalid(format!("No AI backend named {name}.")).with_remediation("See `ai list`."), f),
+                Err(e) => fail(&e, f),
+            }
+        }
         AiCommand::Builder { name } => match hub.set_role(craft_anything_ai::Role::Builder, name.as_deref()) {
             Ok(()) => {
                 emit(&json!({"builder": name}), f);

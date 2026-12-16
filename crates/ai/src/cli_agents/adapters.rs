@@ -104,6 +104,12 @@ pub trait AgentAdapter: Send + Sync {
     fn requires_acp(&self) -> bool {
         false
     }
+    /// Offer its optional ACP mode as a switch in Settings → AI (and `ai acp` on the CLI), for an
+    /// agent whose one-shot mode shows nothing until it's done. Off for agents that require ACP or
+    /// whose ACP mode isn't offered there yet; `acp` in config.toml still works for those.
+    fn acp_switch(&self) -> bool {
+        false
+    }
     /// Startup arguments before the ACP flags: models, effort and the tools this access mode
     /// may expose. The default keeps the backend's extra arguments unchanged.
     fn acp_options(&self, options: &BackendOptions, _access: Access) -> Vec<String> {
