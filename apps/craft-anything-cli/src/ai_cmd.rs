@@ -94,10 +94,10 @@ pub enum AiCommand {
     Model {
         name: String,
         model: Option<String>,
-        /// OpenCode thinking variant; only those offered by the selected model are accepted.
-        #[arg(long, value_parser = ["low", "medium", "high", "xhigh", "max"])]
+        /// Thinking depth offered by the selected agent model.
+        #[arg(long, value_parser = ["none", "minimal", "low", "medium", "high", "xhigh", "max"])]
         thinking: Option<String>,
-        /// Use the agent's own default model (OpenCode's default; Claude Code's own settings).
+        /// Use the agent's own model and thinking settings.
         #[arg(long, conflicts_with_all = ["model", "thinking"])]
         default: bool,
     },

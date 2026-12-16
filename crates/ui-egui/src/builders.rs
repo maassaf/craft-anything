@@ -31,15 +31,18 @@ pub fn agent_model_picker(ui: &mut Ui, picker: &mut AgentModelPicker) -> bool {
         ui.label(tr("Asking for its models…"));
         return false;
     };
-    let models = match result {
+    let models: &[_] = match result {
         Ok(models) => models,
         Err(message) => {
             ui.label(RichText::new(message).color(t.warning));
-            return false;
+            if picker.context.backend.config.model != "codex" {
+                return false;
+            }
+            &[]
         }
     };
     let agent = craft_anything_ai::cli_agents::display_for(&picker.context.backend.config.model);
-    if models.is_empty() {
+    if result.is_ok() && models.is_empty() {
         ui.label(trf("No chat models are visible in {agent}. Check its setup, then reload.", &[("agent", &agent)]));
     }
     let default = if picker.context.backend.config.model == "opencode" { tr("OpenCode default") } else { tr("Model default") };
@@ -60,7 +63,7 @@ pub fn agent_model_picker(ui: &mut Ui, picker: &mut AgentModelPicker) -> bool {
     widgets::named(response.response, if picker.context.backend.config.model == "opencode" { "OpenCode model" } else { "Model" });
     let model = models.iter().find(|m| picker.model.as_ref() == Some(&m.id));
     let missing = picker.model.is_some() && model.is_none();
-    if missing {
+    if result.is_ok() && missing {
         ui.label(
             RichText::new(trf("The saved model is no longer visible. Choose another model or the {agent} default.", &[("agent", &agent)])).color(t.warning),
         );
@@ -82,7 +85,7 @@ pub fn agent_model_picker(ui: &mut Ui, picker: &mut AgentModelPicker) -> bool {
         });
     widgets::named(response.response, "Thinking depth");
     let unsupported = picker.thinking.is_some_and(|d| !depths.contains(&d));
-    if unsupported {
+    if result.is_ok() && unsupported {
         ui.label(RichText::new(tr("The saved thinking depth is unavailable for this model. Choose its default or an offered depth.")).color(t.warning));
     }
     ui.add_enabled_ui(!missing && !unsupported, |ui| widgets::link(ui, "Apply").clicked()).inner

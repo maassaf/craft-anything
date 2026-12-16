@@ -33,6 +33,36 @@ fn opencode_cli_lists_supported_depths_and_rejects_unsupported_choices() {
     assert_eq!(cli(&["ai", "model", "OpenCode", "test/model", "--default"], cfg.path()).code, Some(2));
 }
 
+#[cfg(unix)]
+#[test]
+fn codex_cli_saves_supported_thinking_and_restores_default() {
+    use std::os::unix::fs::PermissionsExt;
+    let cfg = tempfile::tempdir().unwrap();
+    let program = cfg.path().join("codex");
+    let catalog = json!({"models":[{"slug":"test","visibility":"list","supported_reasoning_levels":[{"effort":"high"},{"effort":"minimal"}]}]});
+    std::fs::write(&program, format!("#!/bin/sh\n[ \"$*\" = 'debug models' ] || exit 9\necho '{catalog}'\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |args: &[&str]| cli(args, cfg.path());
+    assert!(run(&["ai", "add", "Codex", "--kind", "agent_cli", "--model", "codex"]).success);
+    assert!(run(&["ai", "program", "Codex", program.to_str().unwrap()]).success);
+    let listing = run(&["ai", "model", "Codex", "--format", "json"]);
+    let models: Value = serde_json::from_slice(&listing.stdout).unwrap();
+    assert_eq!(models["models"][0]["thinking"], json!(["minimal", "high"]));
+    assert!(run(&["ai", "model", "Codex", "test", "--thinking", "high"]).success);
+    assert!(!run(&["ai", "model", "Codex", "--thinking", "low"]).success);
+    let settings = cfg.path().join("config.toml");
+    assert!(std::fs::read_to_string(&settings).unwrap().contains("cli_thinking = \"high\""));
+    let config = std::fs::read_to_string(&settings).unwrap();
+    for (arg, accepted) in [("-c=model_reasoning_effort=low", false), ("-c=other=model_reasoning_effort=low", true)] {
+        std::fs::write(&settings, config.replace("cli_model =", &format!("args = [{arg:?}]\ncli_model ="))).unwrap();
+        let result = run(&["ai", "model", "Codex", "test", "--thinking", "minimal"]);
+        assert_eq!(result.success, accepted, "{arg}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+    assert!(run(&["ai", "model", "Codex", "--default"]).success);
+    let saved = std::fs::read_to_string(settings).unwrap();
+    assert!(!saved.contains("cli_model") && !saved.contains("cli_thinking"));
+}
+
 /// `ai model <Claude Code> --default` clears an explicit model through the same path as the
 /// positional `default`, with no model-discovery run (Claude Code has no catalogue).
 #[test]

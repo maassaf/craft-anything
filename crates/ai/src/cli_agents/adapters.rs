@@ -1006,19 +1006,66 @@ impl AgentAdapter for Codex {
         Some(options.and_then(|options| options.cli_model.clone()).unwrap_or_else(|| "Codex default".into()))
     }
 
-    /// Codex's own catalogue (`codex debug models`): the models it lists rather than hides, after
-    /// its default (#2109).
-    fn model_choices(&self, config: &BackendConfig, options: &BackendOptions) -> Result<Vec<String>, ToolError> {
+    fn has_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn model_catalog(
+        &self,
+        config: &BackendConfig,
+        options: &BackendOptions,
+        directory: Option<&Path>,
+        stop: &Stop,
+    ) -> Result<Vec<models::AgentModel>, ToolError> {
+        stop.check()?;
         let program = super::program_of(config, options)?;
         let ask = [program, "debug".into(), "models".into()];
         let p = match config.ssh_host.as_deref().filter(|h| !h.trim().is_empty()) {
             Some(h) => Process::new("ssh").args(crate::ssh::ssh_args(h, &ask)),
             None => Process::new(&ask[0]).args(&ask[1..]),
         };
-        let out = p.timeout(Duration::from_secs(15)).stdout_cap(8 * 1024 * 1024).run_checked()?;
-        let mut models = vec![crate::anthropic::CLAUDE_CODE_DEFAULT.to_string()];
-        models.extend(codex_models(&out.stdout_text()));
-        Ok(models)
+        let p = if let Some(dir) = directory.filter(|_| config.ssh_host.is_none()) { p.cwd(dir) } else { p };
+        let stop = stop.clone();
+        let out = p
+            .timeout(Duration::from_secs(15))
+            .stdout_cap(8 * 1024 * 1024)
+            .cancel_when(move || stop.is_stopped())
+            .remediation("Check that the selected Codex program supports `debug models`, then reload its models.")
+            .run_checked()?;
+        codex_models(&out.stdout_text())
+    }
+
+    fn model_choices(&self, config: &BackendConfig, options: &BackendOptions) -> Result<Vec<String>, ToolError> {
+        let mut choices = vec![crate::anthropic::CLAUDE_CODE_DEFAULT.to_string()];
+        choices.extend(self.model_catalog(config, options, None, &Stop::default())?.into_iter().map(|m| m.id));
+        Ok(choices)
+    }
+
+    fn validate_model(&self, config: &BackendConfig, options: &BackendOptions, directory: Option<&Path>, stop: &Stop) -> Result<(), ToolError> {
+        let Some(model) = options.cli_model.as_deref() else {
+            return models::validate(options, &[]);
+        };
+        if model.is_empty() || model.starts_with('-') || model.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(ToolError::invalid("Choose a Codex model ID from its list, or use its default."));
+        }
+        for arg in &options.args {
+            let assignment = arg.strip_prefix("--config=").or_else(|| arg.strip_prefix("-c=")).or_else(|| arg.strip_prefix("-c")).unwrap_or(arg);
+            let key = assignment.split_once('=').map(|(key, _)| key.trim());
+            if arg == "--model"
+                || arg.starts_with("--model=")
+                || arg.starts_with("-m")
+                || key == Some("model")
+                || (options.cli_thinking.is_some() && key == Some("model_reasoning_effort"))
+            {
+                return Err(ToolError::invalid("Extra Codex arguments conflict with the selected model or thinking depth.")
+                    .with_remediation("Remove the conflicting override from the extra arguments, or choose the agent's default."));
+            }
+        }
+        // A model-only choice still works by name with an older CLI (#2109).
+        if options.cli_thinking.is_none() {
+            return Ok(());
+        }
+        models::validate(options, &self.model_catalog(config, options, directory, stop)?)
     }
 
     fn offers_own_default(&self) -> bool {
@@ -1079,6 +1126,9 @@ impl AgentAdapter for Codex {
         }
         if let Some(m) = &cx.options.cli_model {
             v.extend(["-m".into(), m.clone()]);
+        }
+        if let Some(depth) = cx.options.cli_thinking {
+            v.extend(["-c".into(), format!("model_reasoning_effort={}", toml_string(depth.as_str()))]);
         }
         v.extend(cx.options.args.iter().cloned());
         // Exec-only flags (notably --sandbox) stay before the resume subcommand.
@@ -1186,24 +1236,46 @@ fn codex_plan(item: &Value) -> Option<Vec<craft_anything_engine::feed::PlanStep>
 }
 
 /// The models `codex debug models` lists for people to pick (`visibility: "list"`), in its own
-/// order (`priority`). Output it can't read lists none, so only the default is offered.
-fn codex_models(json: &str) -> Vec<String> {
+/// order (`priority`), with the thinking depths each model advertises.
+fn codex_models(json: &str) -> Result<Vec<models::AgentModel>, ToolError> {
     #[derive(serde::Deserialize)]
     struct Catalog {
-        models: Vec<Entry>,
+        models: Vec<serde_json::Value>,
     }
     #[derive(serde::Deserialize)]
     struct Entry {
         slug: String,
         #[serde(default)]
+        display_name: String,
+        #[serde(default)]
         visibility: String,
         #[serde(default)]
         priority: i64,
+        #[serde(default)]
+        supported_reasoning_levels: Vec<Level>,
     }
-    let Ok(mut c) = serde_json::from_str::<Catalog>(json) else { return Vec::new() };
-    c.models.retain(|m| m.visibility == "list" && !m.slug.trim().is_empty());
-    c.models.sort_by_key(|m| m.priority);
-    c.models.into_iter().map(|m| m.slug).collect()
+    #[derive(serde::Deserialize)]
+    struct Level {
+        effort: String,
+    }
+    let catalog: Catalog = serde_json::from_str(json).map_err(|_| {
+        ToolError::invalid("Codex returned an unreadable model list.").with_remediation("Update the selected Codex program, then reload its models.")
+    })?;
+    let mut entries: Vec<Entry> = catalog
+        .models
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .filter(|m: &Entry| m.visibility == "list" && !m.slug.trim().is_empty())
+        .collect();
+    entries.sort_by_key(|m| m.priority);
+    Ok(entries
+        .into_iter()
+        .map(|m| {
+            let thinking = crate::Effort::CLI_ALL.into_iter().filter(|depth| m.supported_reasoning_levels.iter().any(|l| l.effort == depth.as_str())).collect();
+            let name = if m.display_name.is_empty() { m.slug.clone() } else { m.display_name };
+            models::AgentModel { id: m.slug, name, thinking }
+        })
+        .collect())
 }
 
 /// Whether the `config.toml` in Codex's home (`$CODEX_HOME`, else `~/.codex`) picks another provider.
@@ -1475,9 +1547,10 @@ mod codex_model_tests {
             {"slug":"first","visibility":"list","priority":2},
             {"slug":"","visibility":"list","priority":3}
         ]}"#;
-        assert_eq!(codex_models(json), ["first", "second"]);
-        assert!(codex_models("not json").is_empty(), "unreadable output lists none: only the default is offered");
-        assert!(codex_models(r#"{"models":[{"visibility":"list"}]}"#).is_empty(), "an entry without a slug");
+        let models = codex_models(json).unwrap();
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+        assert!(codex_models("not json").is_err(), "unreadable output reports a catalogue error");
+        assert!(codex_models(r#"{"models":[{"visibility":"list"}]}"#).unwrap().is_empty(), "an entry without a slug");
         assert!(Codex.offers_own_default());
         assert_eq!(Codex.model_in_use(None).as_deref(), Some("Codex default"));
         let chosen = crate::BackendOptions { cli_model: Some("first".into()), ..Default::default() };

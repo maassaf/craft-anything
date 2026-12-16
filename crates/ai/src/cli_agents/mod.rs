@@ -2933,6 +2933,13 @@ mod tests {
         for access in [Access::Analyse, Access::Build] {
             let fresh = build_args(codex.as_ref(), &options, "first", "P:", &mcp(), None, access);
             let resumed = build_args(codex.as_ref(), &options, "follow-up", "P:", &mcp(), Some("saved-thread"), access);
+            let selected = BackendOptions { cli_model: Some("test-model".into()), cli_thinking: Some(crate::Effort::Low), ..Default::default() };
+            assert_eq!(build_args(codex.as_ref(), &selected, "first", "P:", &mcp(), None, access), fresh);
+            assert_eq!(build_args(codex.as_ref(), &selected, "follow-up", "P:", &mcp(), Some("saved-thread"), access), resumed);
+            for thread in [None, Some("saved-thread")] {
+                let defaults = build_args(codex.as_ref(), &BackendOptions::default(), "message", "", &mcp(), thread, access);
+                assert!(!defaults.iter().any(|arg| arg == "-m" || arg.starts_with("model_reasoning_effort=")));
+            }
             let mut expected = fresh;
             expected.pop();
             expected.extend(["resume".into(), "--".into(), "saved-thread".into(), "-".into()]);
@@ -3778,6 +3785,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             &program,
             r#"#!/bin/sh
 d=$(dirname "$0")
+if [ "$*" = "debug models" ]; then
+    echo '{"models":[{"slug":"fixture","visibility":"list","supported_reasoning_levels":[{"effort":"low"}]}]}'
+    exit 0
+fi
 if [ "$2" = "--help" ]; then echo "--json"; exit 0; fi
 printf '%s\n' "$@" > "$d/argv"
 cat > "$d/stdin"
@@ -3788,7 +3799,12 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config = BackendConfig { name: "Codex".into(), kind: BackendKind::AgentCli, model: "codex".into(), base_url: None, ssh_host: None, enabled: true };
-        let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
+        let options = BackendOptions {
+            command: Some(program.display().to_string()),
+            cli_model: Some("fixture".into()),
+            cli_thinking: Some(crate::Effort::Low),
+            ..Default::default()
+        };
         let mut spec = CliSpec::new(config, options, false, None);
         spec.preamble = Some("P:".into());
         let mut c = CliConversation::new(spec.clone());
@@ -3805,7 +3821,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             assert!(!all.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{all:?}");
             assert_eq!(c.session_id().as_deref(), Some("saved-thread"));
             assert_eq!(std::fs::read_to_string(dir.path().join("stdin")).unwrap(), format!("P:{prompt}"));
-            std::fs::read_to_string(dir.path().join("argv")).unwrap()
+            let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+            assert!(argv.contains("-m\nfixture\n-c\nmodel_reasoning_effort=\"low\"\n"), "{argv}");
+            argv
         };
         let first = finish(&mut c, "first");
         assert!(!first.lines().any(|a| a == "resume"));

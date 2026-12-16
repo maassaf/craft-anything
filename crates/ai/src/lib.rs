@@ -1011,8 +1011,12 @@ impl AiHub {
         if model.is_empty() {
             return Err(ToolError::invalid("Name a model."));
         }
-        if self.config().get(name).is_some_and(|e| e.config.kind == BackendKind::AgentCli && cli_agents::adapter_for(&e.config.model).has_model_catalog()) {
-            return self.set_agent_model(name, Some(model), None);
+        if let Some(entry) = self.config().get(name).filter(|e| e.config.kind == BackendKind::AgentCli) {
+            let adapter = cli_agents::adapter_for(&entry.config.model);
+            if adapter.has_model_catalog() {
+                let clear = adapter.offers_own_default() && model == crate::anthropic::CLAUDE_CODE_DEFAULT;
+                return self.set_agent_model(name, (!clear).then_some(model), None);
+            }
         }
         let mut cfg = self.config_to_change()?;
         let Some(b) = cfg.backends.iter_mut().find(|b| b.config.name == name) else { return Ok(false) };
@@ -1043,6 +1047,9 @@ impl AiHub {
         let levels = effort_levels(&b.config);
         if let Some(e) = effort.filter(|e| !levels.contains(e)) {
             let fix = match levels {
+                [] if b.config.kind == BackendKind::AgentCli && cli_agents::adapter_for(&b.config.model).has_model_catalog() => {
+                    format!("Set its thinking depth with craft-anything-cli ai model {name:?} [model] --thinking <depth>.")
+                }
                 [] => "Effort is for the Claude API, Claude Code and OpenAI-style APIs.".to_string(),
                 levels => format!("Use one of: {}.", levels.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(", ")),
             };
