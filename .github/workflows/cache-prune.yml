@@ -1,0 +1,35 @@
+name: Cache prune
+
+# Keeps one rolling cache entry per family on main, so the repository stays within its 10 GB
+# Actions cache budget, where GitHub evicts entries a run still needs. Each push to main through
+# `ci.yml`'s shared `gate` workflow saves new rolling cache entries; this deletes the entries they
+# replaced once the attempt ends, including re-runs of failed jobs and cancelled runs
+# (craft-common-actions actions/cache-prune).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cache-prune:
+    name: cache prune
+    # Push-only: excludes fork pull requests from a branch named main and manual workflow_dispatch runs.
+    if: github.event.workflow_run.event == 'push'
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      # Tracks @main like ci.yml so suite-wide CI fixes reach every app without a PR in each repository.
+      # A failed pass warns; the next run's prune deletes what it missed.
+      - name: Prune replaced cache entries
+        uses: storytold/craft-common-actions/actions/cache-prune@main
+        continue-on-error: true
