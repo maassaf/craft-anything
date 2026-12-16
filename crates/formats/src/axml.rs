@@ -66,6 +66,33 @@ pub struct Manifest {
     pub application: ApplicationFlags,
     pub components: Vec<Component>,
     pub uses_libraries: Vec<String>,
+    /// How this APK relates to the split APKs of an app bundle.
+    pub splits: SplitFacts,
+}
+
+/// Split APK declarations: what a base APK needs installed beside it, or which split this one is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SplitFacts {
+    /// `<manifest split="…">`: set on a split APK, absent on a base APK.
+    pub split: Option<String>,
+    /// `android:isFeatureSplit` on `<manifest>`.
+    pub is_feature_split: Option<bool>,
+    /// `android:requiredSplitTypes` on `<manifest>` (e.g. `base__abi`, `base__density`): split types that must be
+    /// installed with this APK.
+    pub required_split_types: Vec<String>,
+    /// `android:splitTypes` on `<manifest>`: the split types this APK provides.
+    pub split_types: Vec<String>,
+    /// `android:isSplitRequired` on `<application>`.
+    pub is_split_required: Option<bool>,
+    /// `<meta-data android:name="com.android.vending.splits.required">` on `<application>`.
+    pub splits_required_meta_data: Option<bool>,
+}
+
+impl SplitFacts {
+    /// The manifest says it can't be installed without split APKs.
+    pub fn requires_splits(&self) -> bool {
+        !self.required_split_types.is_empty() || self.is_split_required == Some(true) || self.splits_required_meta_data == Some(true)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -105,6 +132,11 @@ fn bval(attrs: &[Attribute], name: &str) -> Option<bool> {
     })
 }
 
+/// A comma-separated list attribute (`requiredSplitTypes`, `splitTypes`), trimmed and capped.
+fn list_val(attrs: &[Attribute], name: &str) -> Vec<String> {
+    sval(attrs, name).map(|v| v.split(',').map(str::trim).filter(|t| !t.is_empty()).take(64).map(String::from).collect()).unwrap_or_default()
+}
+
 fn qualify(package: &Option<String>, name: &str) -> String {
     match package {
         Some(p) if name.starts_with('.') => format!("{p}{name}"),
@@ -129,6 +161,10 @@ pub fn manifest(doc: &Document) -> Manifest {
                         m.package = a.iter().find(|x| x.name == "package" && x.namespace.is_none()).map(|x| x.value.clone());
                         m.version_code = sval(a, "versionCode");
                         m.version_name = sval(a, "versionName");
+                        m.splits.split = a.iter().find(|x| x.name == "split" && x.namespace.is_none()).map(|x| x.value.clone());
+                        m.splits.is_feature_split = bval(a, "isFeatureSplit");
+                        m.splits.required_split_types = list_val(a, "requiredSplitTypes");
+                        m.splits.split_types = list_val(a, "splitTypes");
                     }
                     ("manifest", "uses-sdk") => {
                         let min = attr(a, "minSdkVersion");
@@ -176,6 +212,10 @@ pub fn manifest(doc: &Document) -> Manifest {
                             extract_native_libs: bval(a, "extractNativeLibs"),
                             test_only: bval(a, "testOnly"),
                         };
+                        m.splits.is_split_required = bval(a, "isSplitRequired");
+                    }
+                    ("application", "meta-data") if sval(a, "name").as_deref() == Some("com.android.vending.splits.required") => {
+                        m.splits.splits_required_meta_data = bval(a, "value");
                     }
                     ("application", "uses-library") => {
                         if let Some(p) = sval(a, "name")

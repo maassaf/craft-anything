@@ -4,20 +4,23 @@
 //! evidence (or over a path, analysed on the spot).
 
 use super::artifact_tools::{
-    WalkOptions, abs_path, env, inventory_path, is_path_input, recorded_inventory, resolve_evidence_input, skipped_gitignores_limitation, unlisted_limitation,
-    walk_dir,
+    WalkOptions, abs_path, env, inventory_path, is_path_input, read_capped, recorded_inventory, resolve_evidence_input, skipped_gitignores_limitation,
+    unlisted_limitation, walk_dir,
 };
 use super::js_tools::{load_graph, load_graph_with_limitations};
 use crate::tool::{Ctx, Effects, Requires, ToolOutput, ToolSpec, Toolset, parse_params, schema_of};
 use craft_anything_analysis::js_inventory::{InvLimits, Inventory};
 use craft_anything_analysis::js_ledger::{Binding, Review, build_ledger, evaluate_coverage};
+use craft_anything_analysis::js_projection::AndroidManifestRead;
 use craft_anything_analysis::js_source::{SourceGraph, build_source_graph, diff_source_and_bundle};
 use craft_anything_analysis::js_trace::{Direction, SeedKind, find_seeds, follow_feature, trace_semantics};
 use craft_anything_analysis::{js_compare, js_projection};
 use craft_anything_evidence::{Confidence, Coverage, CoverageStatus, EvidenceBuilder, Limitation, Location, Subject, ToolError};
+use craft_anything_formats::axml;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 pub fn specs() -> Vec<ToolSpec> {
     let app =
@@ -100,7 +103,7 @@ pub fn specs() -> Vec<ToolSpec> {
         app(
             "android_app_graph_build",
             "Map an Android app",
-            "Project an Android package's inventory (core_archive_show evidence or a path) into an application graph: manifest, DEX code, native libraries by ABI, split APKs, signing files, resources and embedded runtimes (Flutter, React Native/Hermes, Cordova/Capacitor, .NET, Unity…). Runtime hints are inferred from file names.",
+            "Project an Android package's inventory (core_archive_show evidence or a path) into an application graph: the decoded root manifest (package, permissions, components), DEX code, native libraries by ABI, split APKs and whether a base APK is missing the splits its manifest requires, signing files, resources and embedded runtimes (Flutter, React Native/Hermes, Cordova/Capacitor, .NET, Unity…). Runtime hints are inferred from file names.",
             "Get an overview of how an Android app is put together.",
             schema_of::<ProjectionParams>,
             android_app_graph_build,
@@ -812,35 +815,43 @@ pub struct ProjectionParams {
     pub path: Option<String>,
 }
 
-fn projection_inventory(ctx: &Ctx<'_>, p: &ProjectionParams) -> Result<(Inventory, Subject, Option<String>), ToolError> {
+/// The inventory, its subject, the evidence it came from, and the path it was read from.
+fn projection_inventory(ctx: &Ctx<'_>, p: &ProjectionParams) -> Result<(Inventory, Subject, Option<String>, PathBuf), ToolError> {
     let limits = InvLimits { max_depth: 2, ..InvLimits::default() };
     if let Some(v) = &p.inventory {
         let ev = resolve_evidence_input(ctx, v, &["core_archive_show"])?;
         let (inv, subject) = recorded_inventory(&ev, limits, &ctx.cancel)?;
-        return Ok((inv, subject, Some(ev.id)));
+        // recorded_inventory has just read this path and checked it against the record.
+        let path = ev.params.get("path").and_then(Value::as_str).map(PathBuf::from).unwrap_or_default();
+        return Ok((inv, subject, Some(ev.id), path));
     }
     let path = match &p.path {
         Some(x) => abs_path(x, "path")?,
         None => ctx.session.active()?.target.path.clone(),
     };
     let (inv, subject) = inventory_path(&path, limits, &ctx.cancel)?;
-    Ok((inv, subject, None))
+    Ok((inv, subject, None, path))
 }
 
-fn project(ctx: &mut Ctx<'_>, params: Value, op: &'static str, f: fn(&Inventory) -> Value, platform: &str) -> Result<ToolOutput, ToolError> {
+fn project(ctx: &mut Ctx<'_>, params: Value, op: &'static str, f: impl FnOnce(&Inventory, &Path) -> Value, platform: &str) -> Result<ToolOutput, ToolError> {
     let p: ProjectionParams = parse_params(params)?;
-    let (inv, subject, id) = projection_inventory(ctx, &p)?;
-    let r = f(&inv);
+    let (inv, subject, id, path) = projection_inventory(ctx, &p)?;
+    let r = f(&inv, &path);
     let recognised = r["recognised"].as_bool().unwrap_or(false);
     let lims: Vec<Limitation> = r["limitations"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|m| Limitation::new("projection", m)).collect();
     let runtimes: Vec<&str> = r["runtimes"].as_array().into_iter().flatten().filter_map(|x| x["runtime"].as_str()).collect();
-    let summary = if recognised {
+    // A base APK whose required split APKs are absent shows only part of the app.
+    let splits_missing = r["split_requirements"]["missing"].as_bool().unwrap_or(false);
+    let mut summary = if recognised {
         format!("{} looks like a {platform} app{}.", inv.root, if runtimes.is_empty() { String::new() } else { format!(" (hints: {})", runtimes.join(", ")) })
     } else if r["shape"] == "bare-executable" {
         format!("{} is a bare program, not a {platform} app bundle; apple_macho_show and the native tools fit it better.", inv.root)
     } else {
         format!("{} does not look like a {platform} app; the projection is mostly empty.", inv.root)
     };
+    if splits_missing {
+        summary.push_str(" It is a base APK whose required split APKs are not here, so the parts of the app they hold are missing from this graph.");
+    }
     let mut b = EvidenceBuilder::new(op, subject, env(ctx))
         .params(json!({"content_id": inv.content_id()}))
         .result(r)
@@ -850,19 +861,68 @@ fn project(ctx: &mut Ctx<'_>, params: Value, op: &'static str, f: fn(&Inventory)
     if inv.truncated {
         b = b.limitation(Limitation::new("truncated", "The inventory was cut short by a limit."));
     }
+    if splits_missing {
+        b = b.coverage(Coverage { status: CoverageStatus::Partial, ..Coverage::default() });
+    }
     Ok(ToolOutput::evidence(with_links(b, [id]).build()?))
 }
 
+/// Largest root AndroidManifest.xml decoded for the graph (android_package_show allows the same order of size).
+const MAX_GRAPH_MANIFEST: u64 = 16 << 20;
+
+/// Decode the AndroidManifest.xml at the root of an APK file or an extracted folder. A folder of
+/// APKs copied off a phone (adb_app_download) has no root manifest; its base.apk stands for the app.
+fn root_android_manifest(path: &Path) -> Result<axml::Manifest, String> {
+    let bytes = if path.is_dir() {
+        let file = path.join("AndroidManifest.xml");
+        let base = path.join("base.apk");
+        if file.is_file() {
+            read_capped(&file, MAX_GRAPH_MANIFEST).map_err(|e| e.message)?
+        } else if base.is_file() {
+            apk_manifest_bytes(&base).map_err(|e| format!("base.apk: {e}"))?
+        } else {
+            return Err("there is no AndroidManifest.xml or base.apk at the folder's root".into());
+        }
+    } else {
+        apk_manifest_bytes(path)?
+    };
+    let doc = axml::parse(&bytes).map_err(|e| format!("it isn't readable binary XML: {e}"))?;
+    Ok(axml::manifest(&doc))
+}
+
+/// The bytes of the AndroidManifest.xml at the root of a ZIP file.
+fn apk_manifest_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    match craft_anything_formats::zip_file::read_named_entry(&mut file, "AndroidManifest.xml", MAX_GRAPH_MANIFEST) {
+        Ok(Some(b)) => Ok(b),
+        Ok(None) => Err("the archive has no AndroidManifest.xml at its root (an app bundle keeps it elsewhere, as a protocol buffer)".into()),
+        Err(e) => Err(format!("the archive couldn't be read: {e}")),
+    }
+}
+
 fn android_app_graph_build(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
-    project(ctx, params, "android_app_graph_build", js_projection::project_android, "Android")
+    project(
+        ctx,
+        params,
+        "android_app_graph_build",
+        |inv, path| {
+            let decoded = root_android_manifest(path);
+            let read = match &decoded {
+                Ok(m) => AndroidManifestRead::Decoded(m),
+                Err(why) => AndroidManifestRead::NotDecoded(why.clone()),
+            };
+            js_projection::project_android(inv, &read)
+        },
+        "Android",
+    )
 }
 
 fn apple_app_graph_build(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
-    project(ctx, params, "apple_app_graph_build", js_projection::project_apple, "Apple")
+    project(ctx, params, "apple_app_graph_build", |inv, _| js_projection::project_apple(inv), "Apple")
 }
 
 fn harmony_app_graph_build(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
-    project(ctx, params, "harmony_app_graph_build", js_projection::project_harmony, "HarmonyOS")
+    project(ctx, params, "harmony_app_graph_build", |inv, _| js_projection::project_harmony(inv), "HarmonyOS")
 }
 
 #[cfg(test)]
@@ -1227,6 +1287,58 @@ mod tests {
         assert_eq!(q["links"][0], inv["id"]);
         let h = call(&e, "harmony_app_graph_build", json!({"path": apk})).unwrap();
         assert_eq!(h["confidence"], "inferred");
+    }
+
+    /// A store-delivered base APK (its manifest requires `base__abi` and `base__density` splits, and it
+    /// carries no lib/ folder) is reported as missing its splits, with the decoded package,
+    /// components and permissions, rather than as an app with no native code. The folder
+    /// adb_app_download leaves (base.apk and its splits) is complete.
+    #[test]
+    fn a_base_apk_without_its_split_apks_says_so() {
+        use craft_anything_testkit::android::{AxAttr, AxNode::*, AxVal::*, a, axml};
+        let manifest = axml(&[
+            Start(
+                "manifest",
+                vec![
+                    AxAttr { name: "package", res_id: None, val: Str("com.example.vpn") },
+                    a("requiredSplitTypes", 0x0101_064e, Str("base__abi,base__density")),
+                ],
+            ),
+            Start("uses-permission", vec![a("name", 0x0101_0003, Str("android.permission.INTERNET"))]),
+            End("uses-permission"),
+            Start("application", vec![a("isSplitRequired", 0x0101_0591, Bool(true))]),
+            Start("service", vec![a("name", 0x0101_0003, Str(".Tunnel")), a("exported", 0x0101_0010, Bool(false))]),
+            End("service"),
+            End("application"),
+            End("manifest"),
+        ]);
+        let base = fx::zip_stored(&[("AndroidManifest.xml", &manifest), ("classes.dex", b"dex\n035\0"), ("resources.arsc", b"x")]);
+        let dir = tempfile::tempdir().unwrap();
+        let apk = dir.path().join("base.apk");
+        std::fs::write(&apk, &base).unwrap();
+        let e = Engine::new(crate::testing::session());
+        let p = call(&e, "android_app_graph_build", json!({"path": apk})).unwrap();
+        let r = &p["result"];
+        assert_eq!(r["split_requirements"]["missing"], true, "{r}");
+        assert_eq!(r["manifest"]["package"], "com.example.vpn");
+        assert_eq!(r["manifest"]["uses_permissions"], json!(["android.permission.INTERNET"]));
+        assert!(r["graph"]["nodes"].as_array().unwrap().iter().any(|n| n["label"] == "service com.example.vpn.Tunnel"), "{r}");
+        let lims = p["limitations"].to_string();
+        assert!(lims.contains("split APKs that are not here"), "{lims}");
+        assert!(!lims.contains("not decoded"), "the manifest was decoded: {lims}");
+        assert!(p["summary"].as_str().unwrap().contains("split APKs"));
+        assert_eq!(p["coverage"]["status"], "partial");
+        // Saved inventory evidence reaches the same manifest.
+        let inv = call(&e, "core_archive_show", json!({"path": apk})).unwrap();
+        let q = call(&e, "android_app_graph_build", json!({"inventory": retained(&inv)})).unwrap();
+        assert_eq!(q["result"]["split_requirements"]["missing"], true);
+        // With a split beside the base APK, nothing is reported missing.
+        let split = fx::zip_stored(&[("AndroidManifest.xml", &manifest), ("lib/arm64-v8a/libtunnel.so", b"\x7fELF")]);
+        std::fs::write(dir.path().join("split_config.arm64_v8a.apk"), split).unwrap();
+        let f = call(&e, "android_app_graph_build", json!({"path": dir.path()})).unwrap();
+        assert_eq!(f["result"]["manifest"]["package"], "com.example.vpn", "{}", f["result"]);
+        assert_eq!(f["result"]["split_requirements"]["missing"], false);
+        assert!(!f["limitations"].to_string().contains("split APKs that are not here"));
     }
 
     /// A malformed source map on either side stays visible in both comparisons, for path inputs and

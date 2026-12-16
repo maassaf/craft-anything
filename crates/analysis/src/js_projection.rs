@@ -3,9 +3,11 @@
 //! These read only the inventory's paths, kinds and sizes: package layout, code containers,
 //! native libraries by ABI, embedded runtimes (React Native, Flutter, Electron, Cordova/Capacitor,
 //! Xamarin/.NET, Unity, Hermes) and signing material. Runtime and framework hints are guesses
-//! from file names and are labelled as such; binary manifests are not decoded here.
+//! from file names and are labelled as such. Binary manifests are not decoded here: the caller
+//! decodes an Android manifest and passes its facts in ([`AndroidManifestRead`]).
 
 use crate::js_inventory::{InvEntry, Inventory};
+use craft_anything_formats::axml::Manifest;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -98,8 +100,31 @@ fn graph(nodes: &[(String, &str, String)], root: &str) -> Value {
     })
 }
 
+/// What the caller could learn from the root `AndroidManifest.xml` of the inventoried package.
+pub enum AndroidManifestRead<'m> {
+    /// Decoded from binary XML.
+    Decoded(&'m Manifest),
+    /// Not decoded, and why (no root manifest, an app bundle's protobuf manifest, damaged bytes…).
+    NotDecoded(String),
+}
+
+/// Most components listed in the graph; the full list is android_components_list's job.
+const MAX_GRAPH_COMPONENTS: usize = 300;
+
+/// What a bundletool split type (`base__abi`, `feature__density`…) holds, for the missing-splits message.
+fn split_type_contents(t: &str) -> String {
+    match t.rsplit("__").next().unwrap_or(t) {
+        "abi" => "native libraries (lib/<abi>/)".to_string(),
+        "density" => "screen-density resources".to_string(),
+        "language" => "language resources".to_string(),
+        "textures" => "texture assets".to_string(),
+        "device_tier" | "devicetier" => "device-tier assets".to_string(),
+        _ => format!("{t} files"),
+    }
+}
+
 /// Android (APK/AAB/XAPK or an extracted folder).
-pub fn project_android(inv: &Inventory) -> Value {
+pub fn project_android(inv: &Inventory, manifest: &AndroidManifestRead<'_>) -> Value {
     let e = &inv.entries;
     let h = Hints { entries: e };
     let find = |f: &dyn Fn(&str) -> bool| e.iter().filter(|x| f(&x.path)).map(|x| x.path.clone()).collect::<Vec<_>>();
@@ -123,18 +148,97 @@ pub fn project_android(inv: &Inventory) -> Value {
         nodes.push((format!("split:{s}"), "split-apk", s.clone()));
     }
     let rts = runtimes(&h);
-    let mut limitations = vec!["AndroidManifest.xml is binary XML; components, permissions and the package name are not decoded by this projection."];
+    let mut limitations: Vec<String> = Vec::new();
+    let mut next = next_steps(&h);
+    let (manifest_json, split_json) = match manifest {
+        AndroidManifestRead::Decoded(m) => {
+            for c in m.components.iter().take(MAX_GRAPH_COMPONENTS) {
+                nodes.push((format!("component:{}:{}", c.kind, c.name), "component", format!("{} {}", c.kind, c.name)));
+            }
+            if m.components.len() > MAX_GRAPH_COMPONENTS {
+                limitations.push(format!(
+                    "The graph lists the first {MAX_GRAPH_COMPONENTS} of {} components; android_components_list pages through all of them.",
+                    m.components.len()
+                ));
+            }
+            let sp = &m.splits;
+            let missing = sp.requires_splits() && splits.is_empty();
+            if missing {
+                let held: Vec<String> = sp.required_split_types.iter().map(|t| split_type_contents(t)).collect();
+                let what = if held.is_empty() { "parts of the app".to_string() } else { format!("its {}", held.join(", ")) };
+                let declared = if sp.required_split_types.is_empty() {
+                    "it is marked as needing split APKs".to_string()
+                } else {
+                    format!("its manifest requires split types {}", sp.required_split_types.join(", "))
+                };
+                limitations.push(format!(
+                    "This is a base APK from an app bundle: {declared}, and {what} live in split APKs that are not here. \
+                     What this graph shows is only the base APK{}.",
+                    if sp.required_split_types.iter().any(|t| t.ends_with("__abi")) && natives.is_empty() {
+                        "; an empty native_libraries list does not mean the app has no native code"
+                    } else {
+                        ""
+                    }
+                ));
+                next.push(
+                    "Get the split APKs too: adb_app_download copies every APK of an installed app (base and splits) into one folder; \
+                     run android_app_graph_build on that folder, or on the .apks/.xapk bundle the app came in."
+                        .to_string(),
+                );
+            }
+            if let Some(name) = &sp.split {
+                limitations.push(format!("This is the split APK \"{name}\", not a whole app: the base APK holds the app's code and full manifest."));
+            }
+            let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+            for c in &m.components {
+                *kinds.entry(c.kind.as_str()).or_default() += 1;
+            }
+            (
+                json!({
+                    "decoded": true,
+                    "package": m.package, "version_code": m.version_code, "version_name": m.version_name,
+                    "min_sdk": m.min_sdk, "target_sdk": m.target_sdk,
+                    "application": m.application.name,
+                    "uses_permissions": m.uses_permissions,
+                    "declared_permissions": m.declared_permissions.iter().map(|p| &p.name).collect::<Vec<_>>(),
+                    "component_counts": kinds,
+                    "exported_components": m.components.iter().filter(|c| c.exported).count(),
+                }),
+                json!({
+                    "split": sp.split, "is_feature_split": sp.is_feature_split,
+                    "required_split_types": sp.required_split_types, "split_types": sp.split_types,
+                    "is_split_required": sp.is_split_required, "splits_required_meta_data": sp.splits_required_meta_data,
+                    "requires_splits": sp.requires_splits(),
+                    "missing": missing,
+                }),
+            )
+        }
+        AndroidManifestRead::NotDecoded(why) => {
+            if !manifests.is_empty() {
+                limitations.push(format!(
+                    "AndroidManifest.xml was not decoded ({why}), so the package name, components, permissions and any split APK \
+                     requirements are not in this graph; android_package_show reads them from an APK."
+                ));
+            }
+            (json!({"decoded": false, "reason": why}), Value::Null)
+        }
+    };
     if manifests.is_empty() {
-        limitations.push("No AndroidManifest.xml in the inventory: this may not be an Android package.");
+        limitations.push("No AndroidManifest.xml in the inventory: this may not be an Android package.".to_string());
+    }
+    if matches!(manifest, AndroidManifestRead::Decoded(_)) {
+        next.push("android_package_show has the manifest in full (versions, flags, intent filters) with signing and DEX details.".to_string());
     }
     json!({
         "platform": "android",
         "recognised": !manifests.is_empty() || !dex.is_empty(),
+        "manifest": manifest_json,
         "manifests": manifests, "code": dex, "native_libraries": natives, "signing": signing, "split_apks": splits,
+        "split_requirements": split_json,
         "resources": {"arsc": e.iter().any(|x| name_of(&x.path) == "resources.arsc"), "res_files": e.iter().filter(|x| x.path.contains("res/")).count(), "asset_files": assets},
         "runtimes": rts,
         "graph": graph(&nodes, &inv.root),
-        "next_steps": next_steps(&h),
+        "next_steps": next,
         "limitations": limitations,
     })
 }
@@ -316,12 +420,31 @@ mod tests {
             ("assets/flutter_assets/AssetManifest.json", b"{}"),
             ("META-INF/CERT.RSA", b"x"),
         ]);
-        let p = project_android(&i);
+        let p = project_android(&i, &AndroidManifestRead::NotDecoded("test".into()));
         assert_eq!(p["recognised"], true);
         assert_eq!(p["code"].as_array().unwrap().len(), 2);
         assert_eq!(p["native_libraries"]["arm64-v8a"].as_array().unwrap().len(), 2);
         assert!(p["runtimes"].as_array().unwrap().iter().any(|r| r["runtime"] == "flutter"));
         assert_eq!(p["signing"], json!(["META-INF/CERT.RSA"]));
+    }
+
+    /// A base APK whose manifest requires split APKs, inventoried without them, says so instead of
+    /// reading as an app without native code; with a split beside it, nothing is missing.
+    #[test]
+    fn a_base_apk_without_its_splits_is_reported() {
+        let mut m = Manifest { package: Some("com.example.vpn".into()), ..Manifest::default() };
+        m.splits.required_split_types = vec!["base__abi".into(), "base__density".into()];
+        let alone = project_android(&inv(&[("AndroidManifest.xml", &[3, 0, 8, 0]), ("classes.dex", b"dex\n035\0")]), &AndroidManifestRead::Decoded(&m));
+        assert_eq!(alone["split_requirements"]["missing"], true);
+        assert_eq!(alone["manifest"]["package"], "com.example.vpn");
+        let lims = alone["limitations"].to_string();
+        assert!(lims.contains("split APKs that are not here") && lims.contains("native code"), "{lims}");
+        assert!(!lims.contains("not decoded"), "{lims}");
+        assert!(alone["next_steps"].to_string().contains("adb_app_download"));
+        let with_split =
+            project_android(&inv(&[("AndroidManifest.xml", &[3, 0, 8, 0]), ("split_config.arm64_v8a.apk", b"PK")]), &AndroidManifestRead::Decoded(&m));
+        assert_eq!(with_split["split_requirements"]["missing"], false);
+        assert!(!with_split["limitations"].to_string().contains("split APKs that are not here"));
     }
 
     #[test]
