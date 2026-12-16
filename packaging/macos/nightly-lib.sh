@@ -8,9 +8,17 @@ MAC_NIGHTLY_SECRETS=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSW
 
 mac_nightly_die() { printf 'error: %s\n' "$*" >&2; exit 2; }
 
+mac_nightly_cpu() {
+  case "$1" in
+    aarch64) echo arm64 ;;
+    x86_64) echo x86_64 ;;
+    *) return 1 ;;
+  esac
+}
+
 mac_nightly_version_from_asset() {
   local name="$1" version
-  [[ "$name" =~ ^craft-anything-(.+)-macos-aarch64-nightly\.zip$ ]] || return 1
+  [[ "$name" =~ ^craft-anything-(.+)-macos-(aarch64|x86_64)-nightly\.zip$ ]] || return 1
   version="${BASH_REMATCH[1]}"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+\.[0-9]+\.g[0-9a-f]{12}$ ]] || return 1
   printf '%s\n' "$version"
@@ -63,6 +71,8 @@ PY
 }
 
 mac_nightly_check_bundle() {
+  local cpu
+  cpu="$(mac_nightly_cpu "$3")" || mac_nightly_die 'unsupported macOS CPU'
   local payload="$1" version="$2" app entries plist key value
   app="$payload/$MAC_NIGHTLY_APP"
   entries="$(ls -A "$payload")"
@@ -70,7 +80,7 @@ mac_nightly_check_bundle() {
   [[ -z "$(find "$payload" ! -type f ! -type d -print -quit)" ]] || mac_nightly_die 'the bundle contains links or special files'
   [[ "$(ls -A "$app/Contents/MacOS")" == CraftAnything ]] || mac_nightly_die 'Contents/MacOS must hold only the CraftAnything GUI (no CLI)'
   [[ -f "$app/Contents/MacOS/CraftAnything" && -x "$app/Contents/MacOS/CraftAnything" ]] || mac_nightly_die 'missing executable GUI'
-  [[ "$(lipo -archs "$app/Contents/MacOS/CraftAnything")" == arm64 ]] || mac_nightly_die 'the GUI must be thin arm64'
+  [[ "$(lipo -archs "$app/Contents/MacOS/CraftAnything")" == "$cpu" ]] || mac_nightly_die "the GUI must be thin $cpu"
   plist="$app/Contents/Info.plist"
   for key in CFBundleIdentifier CFBundleExecutable CraftAnythingVersion; do
     value="$(plutil -extract "$key" raw -o - "$plist")" || mac_nightly_die "Info.plist has no $key"
