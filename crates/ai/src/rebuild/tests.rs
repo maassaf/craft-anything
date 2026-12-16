@@ -6020,6 +6020,18 @@ fn the_brief_says_signed_in_only_when_the_capture_was() {
     assert!(!brief(&ws, "website", false, false, None, false, None).contains(super::brief::SIGNED_IN_NOTE));
 }
 
+/// #2252 review: the Rust stacks' setup line is the same sentence `Builder::setup` shows the UI,
+/// one wording in both places — this keeps them in step.
+#[test]
+fn the_rust_stacks_setup_line_is_the_builders() {
+    let setup = craft_anything_engines::game::Builder::Rust.setup().expect("Rust has a setup line");
+    let rust_stacks = stacks::catalogue().iter().filter(|s| s.program_installer.as_deref() == Some("rustup"));
+    assert!(rust_stacks.clone().count() >= 4, "the Rust stacks name rustup as their installer");
+    for s in rust_stacks {
+        assert_eq!(s.program_setup.as_deref(), Some(setup), "{}", s.name);
+    }
+}
+
 #[test]
 fn a_new_build_stops_before_any_turn_when_its_stacks_program_is_missing() {
     let err = missing_program_stop("Rust + egui (eframe)", |_| false, false).unwrap_err();
@@ -6033,6 +6045,12 @@ fn a_new_build_stops_before_any_turn_when_its_stacks_program_is_missing() {
     for s in stacks::catalogue().iter().filter(|s| s.name.starts_with("Rust") || s.name == "Bevy") {
         assert_eq!(stacks::missing_program(&s.name, |_| false).map(|(p, from)| (p, !from.is_empty())), Some(("cargo", true)), "{}", s.name);
     }
+    // rustup without a selected toolchain says `rustup default stable`, not the installer, which
+    // refuses to run over an existing install (#2252).
+    let err = missing_program_stop("Rust + egui (eframe)", |p| p == "rustup", false).unwrap_err();
+    let r = err.remediation.as_deref().unwrap_or_default();
+    assert!(err.message.contains("cargo") && r.contains("rustup default stable") && !r.contains("rustup.rs"), "{err:?}");
+    assert!(missing_program_stop("Rust + egui (eframe)", |p| p == "cargo" || p == "rustup", false).is_ok());
 }
 
 /// #1903 review: a request (a message or a note) never fails because the stop's lock is busy:
