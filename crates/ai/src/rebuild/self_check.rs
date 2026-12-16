@@ -28,6 +28,17 @@ pub fn taken_mark(project: &Path, id: &str) -> Option<PathBuf> {
     valid.then(|| asks_dir(project).join(format!("{id}.taken")))
 }
 
+fn mark_taken(ws: &Workspace, id: &str) -> Result<(), ToolError> {
+    let Some(mark) = taken_mark(&ws.root, id) else { return Ok(()) };
+    // pending() returns a snapshot. Reserve its original project again before writing,
+    // then release the reservation before the potentially long check starts.
+    let _project = ws.reserve()?;
+    if let Err(error) = std::fs::write(&mark, b"") {
+        log::warn!("couldn't mark the builder's check as taken ({}): {error}", mark.display());
+    }
+    Ok(())
+}
+
 /// Projects whose build runs in this process. A builder in this process (an API backend) calls
 /// tools with the engine locked, so its `rebuild_check` could never be answered by this run.
 static BUILDING_HERE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -37,8 +48,9 @@ pub(super) struct BuildingHere(PathBuf);
 
 impl BuildingHere {
     pub(super) fn new(root: &Path) -> BuildingHere {
-        BUILDING_HERE.lock().unwrap_or_else(PoisonError::into_inner).push(root.to_path_buf());
-        BuildingHere(root.to_path_buf())
+        let key = building_key(root);
+        BUILDING_HERE.lock().unwrap_or_else(PoisonError::into_inner).push(key.clone());
+        BuildingHere(key)
     }
 }
 
@@ -53,7 +65,14 @@ impl Drop for BuildingHere {
 
 /// The project builds in this process.
 pub fn building_here(root: &Path) -> bool {
-    BUILDING_HERE.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|p| p == root)
+    let key = building_key(root);
+    BUILDING_HERE.lock().unwrap_or_else(PoisonError::into_inner).contains(&key)
+}
+
+fn building_key(root: &Path) -> PathBuf {
+    // A caller may still hold the display path while its inbox uses the captured canonical root.
+    // Keep the original spelling when the folder is gone; Drop uses the key captured at entry.
+    root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
 }
 
 /// The questions the builder recorded (`core_unknown_add`, kept in the project's investigation
@@ -167,14 +186,9 @@ impl Worker {
     /// Answer the builder's own check requests during its turn (once the build loop has started).
     pub(super) fn answer_self_checks(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
         let Some((kind, good_enough)) = self.self_check.clone() else { return Ok(()) };
-        let asks = Inbox::new(asks_dir(&ws.root));
+        let asks = Inbox::for_project(ws, asks_dir(&ws.root));
         for r in asks.pending() {
-            let mark = taken_mark(&ws.root, &r.id);
-            if let Some(mark) = &mark
-                && let Err(e) = std::fs::write(mark, b"")
-            {
-                log::warn!("couldn't mark the builder's check as taken ({}): {e}", mark.display());
-            }
+            mark_taken(ws, &r.id)?;
             let checking = if ws.manifest.target == TargetRef::None {
                 "The builder is checking its work…"
             } else {
@@ -215,6 +229,44 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_check_cannot_mark_a_replacement_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(directory.path(), "Project", "Check the original", TargetRef::None).unwrap();
+        let root = ws.root.clone();
+        let asks = Inbox::for_project(&ws, asks_dir(&ws.root));
+        let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the original", "", Vec::new(), false, None).unwrap();
+        let pending = asks.pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, id);
+
+        // Interleave a complete lifecycle replacement after pending() has released its read.
+        Workspace::open(&root).unwrap().delete().unwrap();
+        let replacement = Workspace::create(directory.path(), "Project", "Keep this project", TargetRef::None).unwrap();
+        assert_eq!(replacement.root, root, "the replacement occupies the exact original path");
+        let replacement_asks = Inbox::for_project(&replacement, asks_dir(&replacement.root));
+        replacement_asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the replacement", "", Vec::new(), false, None).unwrap();
+        let replacement_mark = taken_mark(&replacement.root, &pending[0].id).unwrap();
+        std::fs::write(&replacement_mark, b"replacement-owned marker").unwrap();
+
+        assert!(mark_taken(&ws, &pending[0].id).is_err(), "a stale check must fail before touching the replacement");
+        assert_eq!(std::fs::read(&replacement_mark).unwrap(), b"replacement-owned marker");
+        assert_eq!(replacement_asks.pending()[0].title, "Check the replacement");
+    }
+
+    #[test]
+    fn taking_a_check_releases_its_project_reservation_before_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(directory.path(), "Original", "Check the original", TargetRef::None).unwrap();
+        let asks = Inbox::for_project(&ws, asks_dir(&ws.root));
+        let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the original", "", Vec::new(), false, None).unwrap();
+        let pending = asks.pending();
+        mark_taken(&ws, &pending[0].id).unwrap();
+
+        assert_eq!(std::fs::read(taken_mark(&ws.root, &id).unwrap()).unwrap(), b"");
+        let _copy = ws.identity().unwrap().reserve_exclusive().unwrap();
+    }
 
     fn report(checks: &[CheckResult], good_enough: f64, open: &[craft_anything_evidence::Unknown]) -> String {
         super::report(checks, good_enough, open, |_| true)
@@ -335,5 +387,45 @@ mod tests {
         assert!(building_here(&root));
         drop(mark);
         assert!(!building_here(&root));
+    }
+
+    #[test]
+    fn a_build_is_found_through_different_spellings_of_its_project_path() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("project");
+        let bridge = d.path().join("bridge");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&bridge).unwrap();
+        let alias = bridge.join("..").join("project");
+        let canonical = root.canonicalize().unwrap();
+
+        let mark = BuildingHere::new(&alias);
+        assert!(building_here(&canonical), "a check through the retained identity must see a build started through another spelling");
+        drop(mark);
+        assert!(!building_here(&canonical));
+
+        let mark = BuildingHere::new(&canonical);
+        assert!(building_here(&alias), "a check through the display path must also see the canonical build");
+        drop(mark);
+        assert!(!building_here(&alias));
+    }
+
+    #[test]
+    fn a_build_mark_is_removed_after_its_original_path_stops_resolving() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("project");
+        let bridge = d.path().join("bridge");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&bridge).unwrap();
+        let alias = bridge.join("..").join("project");
+        let canonical = root.canonicalize().unwrap();
+
+        let mark = BuildingHere::new(&alias);
+        std::fs::rename(&root, d.path().join("moved-project")).unwrap();
+        assert_eq!(alias.canonicalize().unwrap_err().kind(), std::io::ErrorKind::NotFound, "the original spelling no longer resolves");
+        assert_eq!(canonical.canonicalize().unwrap_err().kind(), std::io::ErrorKind::NotFound, "the captured path no longer resolves");
+        assert!(building_here(&canonical), "the build still owns its captured mark");
+        drop(mark);
+        assert!(!building_here(&canonical), "ending the build removes the captured mark without resolving the old path again");
     }
 }

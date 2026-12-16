@@ -136,13 +136,15 @@ fn requested(text: &str) -> Option<WebsiteLanguage> {
     choice
 }
 
-pub(super) fn record(ws: &mut Workspace, requests: &[&str]) -> Result<(), ToolError> {
+pub(super) fn record(ws: &mut Workspace, requests: &[&str], guard: &ProjectGuard) -> Result<(), ToolError> {
+    ws.identity()?.check_read(&ws.root)?;
+    guard.check_exclusive(ws.identity()?)?;
     // A worker may have waited while an earlier run changed the person's choice.
-    let saved = Workspace::open(&ws.root)?.manifest.website_language;
+    let saved = ws.identity()?.workspace()?.manifest.website_language;
     let initial = saved.clone().or_else(|| requested(&ws.manifest.request));
     let next = requests.iter().filter_map(|text| requested(text)).next_back().or(initial);
     if next != saved {
-        if let Err(error) = ws.set_person(|m| m.website_language = next) {
+        if let Err(error) = ws.set_person_reserved(guard, |m| m.website_language = next) {
             ws.manifest.website_language = saved;
             return Err(error);
         }
@@ -367,17 +369,17 @@ mod tests {
     fn website_language_survives_followups_old_writers_and_original_reset() {
         let dir = tempfile::tempdir().unwrap();
         let mut ws = Workspace::create(dir.path(), "site", "Rebuild this website in French", TargetRef::None).unwrap();
-        record(&mut ws, &[]).unwrap();
+        super::super::WebsiteKind.record_requests(&mut ws, &[]).unwrap();
         assert_eq!(ws.manifest.website_language, Some(french()));
         let stale = Workspace::open(&ws.root).unwrap();
-        record(&mut ws, &["Set the page language to de"]).unwrap();
+        super::super::WebsiteKind.record_requests(&mut ws, &["Set the page language to de"]).unwrap();
         stale.save().unwrap();
         ws.reload().unwrap();
         assert_eq!(ws.manifest.website_language, Some(WebsiteLanguage::Requested { tag: "de".into() }));
-        record(&mut ws, &["Make the header blue"]).unwrap();
-        record(&mut ws, &["Restore the original language"]).unwrap();
+        super::super::WebsiteKind.record_requests(&mut ws, &["Make the header blue"]).unwrap();
+        super::super::WebsiteKind.record_requests(&mut ws, &["Restore the original language"]).unwrap();
         ws.reload().unwrap();
-        record(&mut ws, &[]).unwrap();
+        super::super::WebsiteKind.record_requests(&mut ws, &[]).unwrap();
         assert_eq!(ws.manifest.website_language, Some(WebsiteLanguage::Original));
         let mut old = serde_json::to_value(&ws.manifest).unwrap();
         old["version"] = 5.into();

@@ -6,10 +6,11 @@
 use crate::i18n::{tr, trf};
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, icons, widgets};
-use craft_anything_ai::rebuild::RebuildRun;
 use craft_anything_ai::rebuild::activity::{ActivityLine, LineKind};
+use craft_anything_ai::rebuild::{RebuildRun, RunSet};
+use craft_anything_engine::workspace::ProjectIdentity;
 use egui::{Color32, Id, RichText, Sense, Stroke, Ui, Vec2};
-use std::path::PathBuf;
+use std::time::Instant;
 
 /// The height of one line that doesn't wrap. Rows are exactly this tall, or the scroll area
 /// miscounts them.
@@ -47,10 +48,11 @@ impl Look {
     }
 }
 
-/// A window with a build's activity: the project's folder (which run) and name (its title).
+/// A window with the exact build shown inline, including a retained displaced owner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PoppedOut {
-    pub root: PathBuf,
+    pub project: ProjectIdentity,
+    pub started: Instant,
     pub name: String,
 }
 
@@ -227,12 +229,13 @@ pub fn windows(app: &mut CraftApp, ctx: &egui::Context) {
     let mut closed = Vec::new();
     let mut open_log = None;
     for (i, w) in app.activity_windows.iter().enumerate() {
-        let Some(run) = app.runs.get(&w.root) else {
+        let Some(run) = app.runs.get_instance_for_project(&w.project, w.started) else {
             closed.push(i);
             continue;
         };
-        let running = app.runs.is_busy(&w.root);
-        let id = Id::unique(("activity-window", &w.root));
+        let running = run.is_running();
+        let log_available = can_open_log(&app.runs, run);
+        let id = Id::unique(("activity-window", w.project.root(), w.started));
         let title = trf("{name}: build activity", &[("name", &w.name)]);
         let builder = egui::ViewportBuilder::default().with_title(&title).with_inner_size([820.0, 560.0]).with_min_inner_size([360.0, 220.0]);
         let (close, log) = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id), builder, |ui, class| {
@@ -256,7 +259,7 @@ pub fn windows(app: &mut CraftApp, ctx: &egui::Context) {
                 toolbar(ui, card.response.rect, id, &mut look, run, false);
                 look.keep(ui.ctx(), id);
                 ui.horizontal(|ui| {
-                    log = widgets::open_log_button(ui, &run.activity_log());
+                    log = ui.add_enabled_ui(log_available, |ui| widgets::open_log_button(ui, &run.activity_log())).inner;
                     if embedded {
                         close |= widgets::secondary(ui, None, "Close").clicked();
                     }
@@ -271,21 +274,38 @@ pub fn windows(app: &mut CraftApp, ctx: &egui::Context) {
             closed.push(i);
         }
         if log {
-            open_log = Some(run.activity_log());
+            open_log = Some((w.project.clone(), w.started));
         }
     }
     for i in closed.into_iter().rev() {
         app.activity_windows.remove(i);
     }
-    if let Some(log) = open_log {
-        app.open_log(&log);
+    if let Some((project, started)) = open_log {
+        open_run_log(app, &project, started);
     }
 }
 
-/// Open the window for the project at `root`, or leave the open one as it is.
-pub fn pop_out(app: &mut CraftApp, root: PathBuf, name: String) {
-    if !app.activity_windows.iter().any(|w| w.root == root) {
-        app.activity_windows.push(PoppedOut { root, name });
+/// A retained run keeps its rows, but the path's log now belongs to the current run. This
+/// decision uses only the run registry while drawing; the project is checked on the click.
+pub(crate) fn can_open_log(runs: &RunSet, run: &RebuildRun) -> bool {
+    run.project_identity().is_ok_and(|project| runs.current_for_project(project).is_some_and(|current| current.started() == run.started()))
+}
+
+pub(crate) fn open_run_log(app: &mut CraftApp, project: &ProjectIdentity, started: Instant) {
+    let Some(run) = app.runs.get_instance_for_project(project, started).filter(|run| can_open_log(&app.runs, run)) else { return };
+    let log = run.activity_log();
+    match project.check_read(log.parent().unwrap_or(project.root())) {
+        Ok(()) => app.open_log(&log),
+        Err(error) => app.toast(error.for_people(), true),
+    }
+}
+
+/// Open the captured project's current run, or leave that instance's window as it is.
+pub fn pop_out(app: &mut CraftApp, project: ProjectIdentity, name: String) {
+    let Some(run) = app.runs.get_for_project(&project) else { return };
+    let started = run.started();
+    if !app.activity_windows.iter().any(|w| w.project == project && w.started == started) {
+        app.activity_windows.push(PoppedOut { project, started, name });
     }
 }
 

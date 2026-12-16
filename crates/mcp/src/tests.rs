@@ -382,7 +382,7 @@ fn always_for_this_project_on_a_consent_card_is_remembered() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "t", "r", TargetRef::None).unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+    engine.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
     let server = Server::new(engine, ServerOptions::default(), Box::new(Buf::default()));
     let inbox = Inbox::new(ws.inbox_dir());
 
@@ -428,7 +428,7 @@ fn a_busy_manifest_reports_an_unsaved_always_consent_and_keeps_the_one_time_yes(
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "t", "r", TargetRef::None).unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+    engine.session().ext.insert(Arc::new(InboxDir::for_project(&ws)));
     let server = Server::new(engine, ServerOptions::default(), Box::new(Buf::default()));
     let held = craft_anything_platform::fs::open_lock_file(&ws.root.join(MANIFEST_LOCK), true).unwrap();
     held.try_lock().unwrap();
@@ -461,10 +461,49 @@ fn an_inbox_failure_is_reported_instead_of_an_unanswered_consent_question() {
     let inbox = dir.path().join("inbox");
     std::fs::write(&inbox, b"Keep this existing file").unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(craft_anything_engine::inbox::InboxDir(inbox.clone())));
+    engine.session().ext.insert(Arc::new(craft_anything_engine::inbox::InboxDir::new(inbox.clone())));
     let server = Server::new(engine, ServerOptions::default(), Box::new(Buf::default()));
     assert!(server.ask_consent("web_session_run", "why", &CancelToken::default()).is_err());
     assert_eq!(std::fs::read(inbox).unwrap(), b"Keep this existing file");
+}
+
+#[test]
+fn a_bound_investigation_refuses_stale_evidence_but_standalone_records() {
+    use craft_anything_engine::inbox::InboxDir;
+    use craft_anything_engine::project::{Project, Purpose};
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_evidence::{Environment, EvidenceBuilder, Subject};
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(dir.path(), "Original", "Build it", TargetRef::None).unwrap();
+    let evidence = |number| {
+        EvidenceBuilder::new("fixture", Subject { kind: "note".into(), sha256: None, name: None }, Environment::builtin(true))
+            .result(json!({"number": number}))
+            .build()
+            .unwrap()
+    };
+    let mut session = craft_anything_engine::testing::session();
+    session.open_project(Project::create(&ws.investigation_dir(), "Original", Purpose::default()).unwrap()).unwrap();
+    session.ext.insert(Arc::new(InboxDir::for_project(&ws)));
+    session.record(evidence(1)).unwrap();
+    ws.clone().delete().unwrap();
+    let replacement = Workspace::create_at(&ws.root, "Replacement", "Keep it", TargetRef::None, None).unwrap();
+    let old = evidence(2);
+    let id = old.id.clone();
+    assert_eq!(session.record(old).expect_err("stale MCP evidence must not reach the replacement").code, craft_anything_evidence::ErrorCode::FileChanged);
+    assert!(session.evidence(&id).is_none());
+    assert!(!replacement.investigation_dir().exists());
+
+    let mut standalone = craft_anything_engine::testing::session();
+    let project = Project::create(&dir.path().join("standalone.cany"), "Standalone", Purpose::default()).unwrap();
+    standalone.open_project(project.clone()).unwrap();
+    standalone.ext.insert(Arc::new(InboxDir::new(dir.path().join("standalone-inbox"))));
+    let item = evidence(3);
+    standalone.record(item.clone()).unwrap();
+    assert_eq!(project.load_evidence(&item.id).unwrap().id, item.id);
+    // The app may retain another run's inbox while displaying an unrelated investigation.
+    standalone.ext.insert(Arc::new(InboxDir::for_project(&replacement)));
+    replacement.delete().unwrap();
+    standalone.record(evidence(4)).unwrap();
 }
 
 /// #855, #856: In restricted mode, tools that act on the machine (build_command_run, plugins_add,
@@ -830,7 +869,7 @@ fn stdio_cancel_inflight_tool_call_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "t", "r", TargetRef::None).unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+    engine.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
     let inbox = Inbox::new(ws.inbox_dir());
 
     let buf = Buf::default();
@@ -885,7 +924,7 @@ fn stdio_cancel_running_job_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "t", "r", TargetRef::None).unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+    engine.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
 
     let cmd = if cfg!(windows) {
         "echo started > started.txt & ping -n 31 127.0.0.1 > NUL & echo finished > finished.txt"

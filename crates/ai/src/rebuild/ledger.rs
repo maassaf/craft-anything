@@ -33,7 +33,7 @@
 
 use super::spending::{LimitRead, Spend};
 use crate::config::Price;
-use craft_anything_engine::workspace::{ProjectUsage, Workspace};
+use craft_anything_engine::workspace::{ProjectGuard, ProjectIdentity, ProjectUsage, Workspace};
 use craft_anything_evidence::{ErrorCode, ToolError};
 use craft_anything_platform::sync::Mutex;
 use serde::{Deserialize, Serialize};
@@ -232,6 +232,7 @@ pub fn left(root: &Path) -> Option<f64> {
 /// builder's and the extractor's), and what the limit last held back.
 pub struct SpendGate {
     root: PathBuf,
+    identity: Option<ProjectIdentity>,
     owner: String,
     state: Mutex<GateState>,
 }
@@ -246,6 +247,14 @@ struct GateState {
     /// The person let this builder turn go on though its AI has no known price; cleared when the
     /// next turn starts.
     unpriced_allowed: bool,
+    /// Known settlements not yet covered by a turn's report. A usage timer does not retire
+    /// them while their turn is still running.
+    settled: BTreeSet<String>,
+    /// Whether each reported settlement's cost is in the retained usage sample. Keep this
+    /// distinction across a busy project or failed save, even when a later turn has a price.
+    reported: BTreeMap<String, bool>,
+    /// Ticket settlements that could not reach the ledger while a copy held the project.
+    pending_settlements: BTreeMap<String, (f64, bool)>,
 }
 
 impl std::fmt::Debug for SpendGate {
@@ -259,11 +268,32 @@ impl std::fmt::Debug for SpendGate {
 pub(crate) struct HeldBack;
 
 impl SpendGate {
-    /// A gate for a run on the project at `root`.
+    /// A gate for the project currently at `root`. A failed open remains unreadable; the gate
+    /// never adopts a project created at that path later.
     pub fn new(root: &Path) -> Arc<SpendGate> {
+        let identity = Workspace::open(root).ok().and_then(|ws| ws.identity().ok().cloned());
+        Self::with_identity(root, identity)
+    }
+
+    /// A gate for a run that already owns a particular project generation.
+    pub fn for_project(identity: &ProjectIdentity) -> Arc<SpendGate> {
+        Self::with_identity(identity.root(), Some(identity.clone()))
+    }
+
+    fn with_identity(root: &Path, identity: Option<ProjectIdentity>) -> Arc<SpendGate> {
+        let root = identity.as_ref().map_or_else(|| root.to_path_buf(), |identity| identity.root().to_path_buf());
         let owner = format!("{}-{}-{}", std::process::id(), now_ms(), craft_anything_engine::inbox::next_counter());
         LIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(owner.clone());
-        Arc::new(SpendGate { root: root.to_path_buf(), owner, state: Mutex::new(GateState::default()) })
+        Arc::new(SpendGate { root, identity, owner, state: Mutex::new(GateState::default()) })
+    }
+
+    fn project(&self) -> Result<&ProjectIdentity, ToolError> {
+        self.identity.as_ref().ok_or_else(|| ToolError::invalid("The spending ledger's original project could not be opened."))
+    }
+
+    fn change<T>(&self, f: impl FnOnce(&mut Ledger) -> T) -> Result<T, ToolError> {
+        let _project = self.project()?.reserve()?;
+        change(&self.root, f)
     }
 
     /// Reserve what a request could cost at most (see [`worst_case`]) before it is sent. `Ok(None)`:
@@ -277,6 +307,8 @@ impl SpendGate {
         max_tokens: u32,
         prices: &BTreeMap<String, Price>,
     ) -> Result<Option<HoldTicket>, HeldBack> {
+        let identity = self.project().map_err(|_| self.refuse(Spend::ProjectUnreadable))?;
+        let _project = identity.reserve().map_err(|_| self.refuse(Spend::ProjectUnreadable))?;
         let (unheld, unpriced) = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             (state.unheld_allowed, state.unpriced_allowed)
@@ -284,7 +316,7 @@ impl SpendGate {
         if unheld {
             return Ok(None);
         }
-        let limit = Workspace::open(&self.root).map_or(LimitRead::Unreadable, |ws| LimitRead::Known(ws.manifest.build_budget()));
+        let limit = identity.workspace().map_or(LimitRead::Unreadable, |ws| LimitRead::Known(ws.manifest.build_budget()));
         let limit = match limit {
             LimitRead::Known(None) => return Ok(None),
             LimitRead::Unreadable => return Err(self.refuse(Spend::ProjectUnreadable)),
@@ -347,16 +379,25 @@ impl SpendGate {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).refused.is_some()
     }
 
+    /// Associate this turn's settlements with its report before attempting a usage save. This
+    /// is only memory: a copy can hold the project while the worker retains its finished turn.
+    pub(super) fn reported(&self, carried: bool) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for id in std::mem::take(&mut state.settled) {
+            state.reported.insert(id, carried);
+        }
+    }
+
     /// Hold what is left of the limit, less `unsaved` (billed but not in usage.json), for a coding
     /// agent's next turn, which is given it as its cap: another build of the project then sees only
     /// what isn't held. Read and held under the lock, so two can't both be given the same money.
-    /// `None`: the project has no limit. What can't be read leaves nothing; under a cent nothing is
-    /// held. The ticket is settled at what the turn reports it cost.
-    pub(super) fn hold_rest(self: &Arc<Self>, unsaved: f64) -> Option<(f64, Option<HoldTicket>)> {
-        let limit = match Workspace::open(&self.root) {
-            Ok(ws) => ws.manifest.build_budget()?,
-            Err(_) => return Some((0.0, None)),
-        };
+    /// `None`: the project has no limit. Under a cent nothing is held. A busy or changed
+    /// project is an error, not a zero cap that could outlive the operation blocking this read.
+    /// The ticket is settled at what the turn reports it cost.
+    pub(super) fn hold_rest(self: &Arc<Self>, unsaved: f64) -> Result<Option<(f64, Option<HoldTicket>)>, ToolError> {
+        let identity = self.project()?;
+        let _project = identity.reserve()?;
+        let Some(limit) = identity.workspace()?.manifest.build_budget() else { return Ok(None) };
         let id = format!("{}-{}", self.owner, craft_anything_engine::inbox::next_counter());
         let rest = change(&self.root, |ledger| {
             let billed = ProjectUsage::read(&self.root).known()?.api_billed_usd;
@@ -371,14 +412,10 @@ impl SpendGate {
                 ledger.holds.push(hold);
             }
             Some(rest)
-        });
+        })?;
         match rest {
-            Ok(Some(rest)) if rest >= 0.01 => Some((rest, Some(HoldTicket { gate: Arc::clone(self), id, worst: rest, settled: false }))),
-            Ok(_) => Some((0.0, None)),
-            Err(e) => {
-                log::warn!("The spending ledger couldn't be changed: {}", e.message);
-                Some((0.0, None))
-            }
+            Some(rest) if rest >= 0.01 => Ok(Some((rest, Some(HoldTicket { gate: Arc::clone(self), id, worst: rest, settled: false })))),
+            _ => Ok(Some((0.0, None))),
         }
     }
 
@@ -389,7 +426,16 @@ impl SpendGate {
     /// ends, as one whose cost isn't known is; a later turn's save, which never includes them,
     /// doesn't take them away.
     /// A ledger that can't be locked doesn't stop the save; the reservations then wait for the next.
+    #[cfg(test)]
     pub(super) fn recorded_with<T>(&self, carried: bool, save: impl FnOnce() -> Result<T, ToolError>) -> Result<T, ToolError> {
+        self.reported(carried);
+        let project = self.project()?.reserve()?;
+        self.recorded_with_reserved(&project, save)
+    }
+
+    /// The usage writer already reserved the same project, before the ledger and usage locks.
+    pub(super) fn recorded_with_reserved<T>(&self, project: &ProjectGuard, save: impl FnOnce() -> Result<T, ToolError>) -> Result<T, ToolError> {
+        project.check(self.project()?)?;
         let _lock = match lock(&self.root) {
             Ok(l) => Some(l),
             Err(e) => {
@@ -401,16 +447,43 @@ impl SpendGate {
         match read(&self.root) {
             Ok(mut ledger) => {
                 let before = ledger.clone();
-                let saved_here = |h: &Hold| h.owner == self.owner && h.settled && !h.unknown;
-                if carried {
-                    ledger.holds.retain(|h| !saved_here(h));
-                } else {
-                    ledger.holds.iter_mut().filter(|h| saved_here(h)).for_each(|h| h.unknown = true);
-                }
+                let (reported, pending) = {
+                    let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    (state.reported.clone(), state.pending_settlements.clone())
+                };
+                ledger.holds.retain_mut(|h| {
+                    if h.owner != self.owner {
+                        return true;
+                    }
+                    if let Some((usd, unknown)) = pending.get(&h.id) {
+                        h.usd = *usd;
+                        h.settled = true;
+                        h.unknown = *unknown;
+                    }
+                    if !h.settled || h.unknown {
+                        return true;
+                    }
+                    match reported.get(&h.id) {
+                        Some(true) => false,
+                        Some(false) => {
+                            h.unknown = true;
+                            true
+                        }
+                        None => true,
+                    }
+                });
                 if ledger != before
                     && let Err(e) = write(&self.root, &ledger)
                 {
                     log::warn!("The spending ledger couldn't drop the settled reservations: {}", e.message);
+                    return Ok(saved);
+                }
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                for id in reported.keys() {
+                    state.reported.remove(id);
+                }
+                for id in pending.keys() {
+                    state.pending_settlements.remove(id);
                 }
             }
             Err(e) => log::warn!("The spending ledger couldn't be read after the turn's cost was saved: {}", e.message),
@@ -419,7 +492,7 @@ impl SpendGate {
     }
 
     fn settle(&self, id: &str, usd: f64, unknown: bool) {
-        let settled = change(&self.root, |ledger| {
+        let settled = self.change(|ledger| {
             if let Some(h) = ledger.holds.iter_mut().find(|h| h.id == id) {
                 h.usd = usd;
                 h.settled = true;
@@ -427,7 +500,11 @@ impl SpendGate {
             }
         });
         if let Err(e) = settled {
-            log::warn!("A reservation in the spending ledger couldn't be settled; it counts its worst case until it lapses: {}", e.message);
+            log::warn!("A reservation in the spending ledger couldn't be settled; its worst case stays held while the settlement waits: {}", e.message);
+            self.state.lock().unwrap_or_else(PoisonError::into_inner).pending_settlements.insert(id.to_owned(), (usd, unknown));
+        }
+        if !unknown {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner).settled.insert(id.to_owned());
         }
     }
 }
@@ -436,7 +513,7 @@ impl Drop for SpendGate {
     /// The run is over: what it settled is in `usage.json` or never will be, so its reservations go.
     fn drop(&mut self) {
         let owner = self.owner.clone();
-        if let Err(e) = change(&self.root, |ledger| ledger.holds.retain(|h| h.owner != owner)) {
+        if let Err(e) = self.change(|ledger| ledger.holds.retain(|h| h.owner != owner)) {
             log::warn!("The spending ledger couldn't drop a finished run's reservations; they lapse on their own: {}", e.message);
         }
         LIVE.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.owner);
@@ -627,6 +704,28 @@ mod tests {
         assert_eq!(reserved(&root), Some(0.0), "the run's reservations went with it");
     }
 
+    #[test]
+    fn a_replaced_projects_gate_cannot_reserve_settle_or_clean_up_the_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path(), Some(10.0), 0.0);
+        let original = Workspace::open(&root).unwrap();
+        let gate = SpendGate::for_project(original.identity().unwrap());
+        let ticket = million(&gate).unwrap().unwrap();
+        original.delete().unwrap();
+        let mut replacement = Workspace::create_at(&root, "Replacement", "Keep it", TargetRef::None, None).unwrap();
+        replacement.set_person(|m| m.build_budget_usd = Some(10.0)).unwrap();
+        ticket.settle(Some(0.5));
+        assert!(million(&gate).is_err(), "a late request cannot spend the replacement's limit");
+        assert!(matches!(gate.take_refused(), Some(Spend::ProjectUnreadable)));
+        let error = gate.hold_rest(0.0).expect_err("a replaced owner must fail instead of publishing a synthetic zero cap");
+        assert_eq!(error.code, craft_anything_evidence::ErrorCode::FileChanged);
+        drop(gate);
+        assert!(!root.join(LEDGER_FILE).exists());
+        assert!(!root.join(LEDGER_LOCK).exists(), "late settlement and cleanup cannot even create a lock in the replacement");
+        let fresh = SpendGate::for_project(replacement.identity().unwrap());
+        assert!(million(&fresh).unwrap().is_some(), "the replacement's own run can reserve its limit");
+    }
+
     /// A turn whose saved report carried no cost (one of its requests had no price) didn't put its
     /// priced requests' costs in usage.json: they are kept, and a later turn's save that does carry
     /// a cost (its own) doesn't take them away.
@@ -653,17 +752,17 @@ mod tests {
         let root = project(dir.path(), Some(5.0), 1.0);
         let (one, two) = (SpendGate::new(&root), SpendGate::new(&root));
         let other = tempfile::tempdir().unwrap();
-        let (unsaved, _held) = SpendGate::new(&project(other.path(), Some(5.0), 1.0)).hold_rest(0.5).unwrap();
+        let (unsaved, _held) = SpendGate::new(&project(other.path(), Some(5.0), 1.0)).hold_rest(0.5).unwrap().unwrap();
         assert!((unsaved - 3.5).abs() < 1e-9, "the limit less what was billed, saved or not: {unsaved}");
-        let (rest, ticket) = one.hold_rest(0.0).unwrap();
+        let (rest, ticket) = one.hold_rest(0.0).unwrap().unwrap();
         assert!((rest - 4.0).abs() < 1e-9, "{rest}");
-        let (second, none) = two.hold_rest(0.0).unwrap();
+        let (second, none) = two.hold_rest(0.0).unwrap().unwrap();
         assert!(second < 0.01 && none.is_none(), "the other build is given nothing: {second}");
         ticket.unwrap().settle(Some(1.0));
         one.recorded_with(true, || ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(1.0), false))).unwrap();
-        let (after, _) = two.hold_rest(0.0).unwrap();
+        let (after, _) = two.hold_rest(0.0).unwrap().unwrap();
         assert!((after - 3.0).abs() < 1e-9, "only what the turn reported is spent: {after}");
-        assert_eq!(SpendGate::new(&project(tempfile::tempdir().unwrap().path(), None, 1.0)).hold_rest(0.0).map(|(r, _)| r), None, "no limit, no cap");
+        assert_eq!(SpendGate::new(&project(tempfile::tempdir().unwrap().path(), None, 1.0)).hold_rest(0.0).unwrap().map(|(r, _)| r), None, "no limit, no cap");
     }
 
     /// A turn whose usage save failed is both held at its known cost and counted as unsaved: it is
@@ -673,14 +772,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = project(dir.path(), Some(5.0), 0.0);
         let gate = SpendGate::new(&root);
-        let (_, ticket) = gate.hold_rest(0.0).unwrap();
+        let (_, ticket) = gate.hold_rest(0.0).unwrap().unwrap();
         ticket.unwrap().settle(Some(3.0));
         assert!(gate.recorded_with(true, || Err::<(), _>(ToolError::internal("disk full"))).is_err());
-        let (rest, again) = gate.hold_rest(3.0).unwrap();
+        let (rest, again) = gate.hold_rest(3.0).unwrap().unwrap();
         assert!((rest - 2.0).abs() < 1e-9, "the $3 turn is taken off once: {rest}");
         again.unwrap().settle(Some(0.0));
-        let (rest, _) = gate.hold_rest(4.0).unwrap();
+        let (rest, _) = gate.hold_rest(4.0).unwrap().unwrap();
         assert!((rest - 1.0).abs() < 1e-9, "the dollar no hold covers counts too: {rest}");
+
+        // A later save can succeed even when the ledger can no longer be read for cleanup.
+        // Its receipt still identifies the durable attempt, and retrying cleanup adds no turn.
+        let ledger = std::fs::read(root.join(LEDGER_FILE)).unwrap();
+        let attempt = gate
+            .recorded_with(true, || {
+                let attempt = ProjectUsage::update(&root, |u| u.add_run_turn(7, 2, false, Some(3.0), false, true))?;
+                std::fs::write(root.join(LEDGER_FILE), b"{ not a ledger").unwrap();
+                Ok(attempt)
+            })
+            .unwrap()
+            .expect("the successful usage write keeps its attempt despite cleanup failure");
+        let saved = ProjectUsage::read(&root).known().unwrap();
+        assert_eq!(saved.last_run_attempt(), Some(attempt));
+        assert_eq!((saved.last_run.as_ref().unwrap().turns, saved.tokens(), saved.api_billed_usd), (1, 9, 3.0));
+        assert!(!gate.state.lock().unwrap().reported.is_empty(), "the unretired reports stay available for cleanup");
+        std::fs::write(root.join(LEDGER_FILE), ledger).unwrap();
+        assert_eq!(gate.recorded_with(true, || Ok(Some(attempt))).unwrap(), Some(attempt));
+        let after = ProjectUsage::read(&root).known().unwrap();
+        assert_eq!((after.last_run_attempt(), after.last_run.as_ref().unwrap().turns, after.tokens(), after.api_billed_usd), (Some(attempt), 1, 9, 3.0));
     }
 
     /// No limit holds nothing; an unknown price or an unreadable ledger never counts as money left.

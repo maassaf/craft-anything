@@ -88,6 +88,90 @@ fn the_tool_id_examples_in_the_docs_are_real_commands() {
 }
 
 #[test]
+fn builder_notes_reports_a_busy_submission_lock_and_can_retry() {
+    use craft_anything_ai::rebuild::notes;
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+    for bound in [false, true] {
+        let config = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(directory.path(), "Hook notes", "Keep the request", TargetRef::None).unwrap();
+        let dir = notes::notes_dir(&ws.inbox_dir());
+        let text = "Keep the note while another worker owns its submission lock";
+        let note = notes::Left { text: text.into(), shown: text.into(), pictures: Vec::new(), added: Some(std::time::UNIX_EPOCH) };
+        notes::hand_over(&dir, 7, text, Some(&note)).unwrap();
+        let pending = dir.join("7.json");
+        let before = std::fs::read(&pending).unwrap();
+        let generation = ws.identity().unwrap().generation().unwrap().to_owned();
+        let mut args = vec!["builder-notes", dir.to_str().unwrap()];
+        if bound {
+            args.extend(["--inbox-generation", generation.as_str()]);
+        }
+        let lock = craft_anything_platform::fs::open_lock_file(&dir.with_extension("submission.lock"), true).unwrap();
+        lock.lock().unwrap();
+        let failed = cli(&args, config.path());
+        assert_eq!(failed.code, Some(2), "{failed:?}");
+        assert!(failed.stdout.is_empty(), "a failed hook must not emit successful context");
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("note submission"));
+        assert_eq!(std::fs::read(&pending).unwrap(), before);
+        assert!(!dir.join("7.read.json").exists(), "a timed-out hook cannot claim the note");
+        drop(lock);
+
+        let retried = cli(&args, config.path());
+        assert!(retried.success, "{retried:?}");
+        let output: Value = serde_json::from_slice(&retried.stdout).unwrap();
+        assert!(output["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains(text));
+        assert!(!pending.exists());
+        assert!(dir.join("7.read.json").is_file());
+        let empty = cli(&args, config.path());
+        assert!(empty.success && empty.stdout.is_empty(), "a later hook cannot deliver the note twice");
+    }
+}
+
+#[test]
+fn builder_notes_reports_preflight_errors_without_delivering_or_marking_any_note_read() {
+    use craft_anything_ai::rebuild::notes;
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+    for bound in [false, true] {
+        let config = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(directory.path(), "Hook preflight", "Keep every waiting request", TargetRef::None).unwrap();
+        let dir = notes::notes_dir(&ws.inbox_dir());
+        let text = "Keep this note until the whole hook batch can be read";
+        let note = notes::Left { text: text.into(), shown: text.into(), pictures: Vec::new(), added: Some(std::time::UNIX_EPOCH) };
+        notes::hand_over(&dir, 7, text, Some(&note)).unwrap();
+        let pending = dir.join("7.json");
+        let before = std::fs::read(&pending).unwrap();
+        let malformed = b"{not a saved note";
+        let bad_path = dir.join("8.json");
+        std::fs::write(&bad_path, malformed).unwrap();
+        let generation = ws.identity().unwrap().generation().unwrap().to_owned();
+        let mut args = vec!["builder-notes", dir.to_str().unwrap()];
+        if bound {
+            args.extend(["--inbox-generation", generation.as_str()]);
+        }
+
+        let failed = cli(&args, config.path());
+        assert_eq!(failed.code, Some(2), "{failed:?}");
+        assert!(failed.stdout.is_empty(), "a preflight error must not look like successful context");
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("Waiting note 8"));
+        assert_eq!(std::fs::read(&pending).unwrap(), before);
+        assert_eq!(std::fs::read(&bad_path).unwrap(), malformed);
+        assert!(!dir.join("7.read.json").exists() && !dir.join("8.read.json").exists());
+
+        std::fs::remove_file(&bad_path).unwrap();
+        let retried = cli(&args, config.path());
+        assert!(retried.success, "{retried:?}");
+        let output: Value = serde_json::from_slice(&retried.stdout).unwrap();
+        assert!(output["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains(text));
+        assert_eq!(std::fs::read(dir.join("7.read.json")).unwrap(), before);
+        let empty = cli(&args, config.path());
+        assert!(empty.success && empty.stdout.is_empty(), "retry must deliver the waiting note only once");
+    }
+}
+
+#[test]
 fn ai_request_rate_reads_changes_and_clears_an_api_backends_limit() {
     let config = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| cli(args, config.path());

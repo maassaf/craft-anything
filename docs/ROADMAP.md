@@ -2216,6 +2216,12 @@ Gaps found while using the app for real projects.
       Read receipt projections and send answers on UI workers. Second part split from PR
       #2183; project create/copy/delete coordination remains the separate third part
       — claimed: Afloat16, branch bugfix/r2.9-inbox-delivery-receipts-20261129
+- [ ] Coordinate project creation, copying and deletion with a permanent reservation and
+      immutable generation, preserving personal files and rejecting stale manifest, feed,
+      inbox and background conversation writers after deletion or path reuse. Third part
+      split from #2183, built on the receipt follow-up #2520; whole-build ownership and
+      reattachment remain #1972's scope
+      — claimed: Afloat16, branch bugfix/r2.9-project-lifecycle-20261129
 - [ ] Keep saved replies consistent through changed retries, failed waits and conversation
       refreshes (follow-up to #2516).
       — claimed: Afloat16, branch bugfix/r2.9-inbox-retry-refresh-20261129

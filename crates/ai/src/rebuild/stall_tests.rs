@@ -1012,12 +1012,23 @@ fn an_unreadable_project_file_when_the_offer_is_taken_stops_the_build_and_writes
     let mut ws = owing(dir.path(), craft_anything_engine::workspace::LimitsToTell::Changed);
     let saved = std::fs::read(ws.root.join(MANIFEST)).unwrap();
     let offer = spending::usd(craft_anything_engine::Settings::default().build.spending_limit().unwrap());
-    let damage: LimitsAnswer = Box::new(move |root| {
-        std::fs::write(root.join(MANIFEST), b"{ not json").unwrap();
-        Answer { choice: Some(offer), ..Default::default() }
+    let root = ws.root.clone();
+    let consumed = Arc::new(AtomicBool::new(false));
+    let saved_consumed = Arc::clone(&consumed);
+    super::super::BEFORE_OFFERED_SPENDING.with(|callback| {
+        assert!(callback.borrow().is_none());
+        *callback.borrow_mut() = Some(Box::new(move || {
+            // This hook runs in the real worker after try_wait consumed the answer and
+            // before try_set_person reads the manifest. No other thread races its save.
+            saved_consumed.store(true, Ordering::SeqCst);
+            std::fs::write(root.join(MANIFEST), b"{ not json").unwrap();
+        }));
     });
-    let run = run_limits_build(asking(&ws), &mut ws, true, vec![damage]);
+    let run = run_limits_build(asking(&ws), &mut ws, true, vec![choice(&offer)]);
+    assert!(consumed.load(Ordering::SeqCst), "the real worker must consume the offered answer before attempting its save");
+    assert_eq!(run.cards.len(), 1, "the offered limit was answered and consumed");
     assert!(run.end.is_err() && run.sent == 0, "{:?}", run.end);
+    assert!(run.end.as_ref().is_err_and(|error| error.code == ErrorCode::BadInput && error.message.contains("isn't valid JSON")), "{:?}", run.end);
     assert_eq!(std::fs::read(ws.root.join(MANIFEST)).unwrap(), b"{ not json", "nothing written over it");
     std::fs::write(ws.root.join(MANIFEST), saved).unwrap();
     assert_eq!((saved_budget(&ws), owes(&ws)), (None, Some(craft_anything_engine::workspace::LimitsToTell::Changed)));
@@ -1398,7 +1409,7 @@ fn an_extractors_saved_costs_replace_its_own_reservations() {
     let mut ws = Workspace::create(dir.path(), "Paid game", "Rebuild it", TargetRef::Local { path: game.path().to_path_buf() }).unwrap();
     ws.set_person(|m| m.build_budget_usd = Some(10.0)).unwrap();
     let mut worker = check_worker(&ws, true);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     worker.gate = Some(ledger::SpendGate::new(&ws.root));
     let own = ledger::SpendGate::new(&ws.root);
     let mut answer = turn(vec![Block::Text { text: "Took them out.".into() }], StopReason::EndTurn).unwrap();

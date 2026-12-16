@@ -501,7 +501,7 @@ pub fn pseudo_code(ctx: &mut Ctx<'_>, at: At, our_base: u64, params: serde_json:
     // Said while it waits: as the tool's progress, and in the project's inbox for the app's feed,
     // which the progress doesn't reach when a coding agent runs this tool (#1714).
     let progress = ctx.progress;
-    let activity = ctx.session.ext.get::<crate::inbox::InboxDir>().map(|d| crate::inbox::Activity::start(&d.0));
+    let activity = ctx.session.ext.get::<crate::inbox::InboxDir>().map(|d| crate::inbox::Activity::for_inbox(&d.inbox));
     let waiting = |line: &str| {
         progress(crate::tool::Progress { fraction: None, message: line.to_string() });
         if let Some(a) = &activity {
@@ -876,7 +876,7 @@ mod tests {
         {
             let mut s = e.session();
             s.settings.deep_mode = true;
-            s.ext.insert(Arc::new(crate::inbox::InboxDir(d.path().to_path_buf())));
+            s.ext.insert(Arc::new(crate::inbox::InboxDir::new(d.path().to_path_buf())));
             let provider: Arc<dyn DeepDecompiler> = slow.clone();
             s.active_mut().unwrap().ext.insert(Arc::new(DeepSlot { provider: Ok(provider) }));
         }

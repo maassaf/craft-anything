@@ -15,8 +15,9 @@ fn website_language_follows_delivered_notes_and_survives_restart() {
     worker.self_check = Some((website.clone(), 90.0));
     let inbox = notes::notes_dir(&ws.inbox_dir());
     let german = "Set the page language to de";
-    worker.notes.lock().unwrap().push(note(71, german));
-    notes::hand_over(&inbox, 71, german, None).unwrap();
+    let waiting = note(71, german);
+    notes::hand_over_note(&inbox, &waiting, german, false).unwrap();
+    worker.notes.lock().unwrap().push(waiting);
     worker.relay_read_notes(&mut ws).unwrap();
     assert_eq!(ws.manifest.website_language, Some(WebsiteLanguage::Requested { tag: "fr".into() }), "queued notes are still retractable");
     assert_eq!(notes::claim(&inbox), [german]);
@@ -25,12 +26,14 @@ fn website_language_follows_delivered_notes_and_survives_restart() {
     assert!(worker.notes.lock().unwrap().is_empty());
     // A following turn consumes these together, in delivery order; the final explicit request wins.
     for (id, text) in [(72, "Translate the site into Italian"), (73, "Restore the original language"), (74, "Make the header blue")] {
-        worker.notes.lock().unwrap().push(note(id, text));
-        notes::hand_over(&inbox, id, text, None).unwrap();
+        let waiting = note(id, text);
+        notes::hand_over_note(&inbox, &waiting, text, false).unwrap();
+        worker.notes.lock().unwrap().push(waiting);
     }
-    let (prompt, _) = worker.added(&mut ws, false, true).unwrap().unwrap();
-    assert!(prompt.contains("Restore the original language"));
+    let added = worker.added(&mut ws, false, true).unwrap().unwrap();
+    assert!(added.prompt.contains("Restore the original language"));
     assert!(notes::claim(&inbox).is_empty(), "a hook cannot deliver the same notes again");
+    deliver_added(&mut worker, &mut ws, &added);
     ws.reload().unwrap();
     website.record_requests(&mut ws, &[]).unwrap();
     assert_eq!(ws.manifest.website_language, Some(WebsiteLanguage::Original));
@@ -47,19 +50,33 @@ fn website_language_write_failure_keeps_notes_and_refuses_the_check() {
         let mut worker = check_worker(&ws, false);
         worker.self_check = Some((website, 90.0));
         let inbox = notes::notes_dir(&ws.inbox_dir());
-        worker.notes.lock().unwrap().push(note(71, "Translate the site into German"));
-        notes::hand_over(&inbox, 71, "Translate the site into German", None).unwrap();
+        let waiting = note(71, "Translate the site into German");
+        notes::hand_over_note(&inbox, &waiting, &waiting.text, false).unwrap();
+        worker.notes.lock().unwrap().push(waiting);
         if claimed {
             notes::claim(&inbox);
         }
         // A deterministic write refusal, including on privileged test runners.
         ws.manifest.version = craft_anything_engine::workspace::MANIFEST_VERSION + 1;
-        let error = if claimed { worker.relay_read_notes(&mut ws).unwrap_err() } else { worker.added(&mut ws, false, true).unwrap_err() };
+        let error = if claimed { worker.relay_read_notes(&mut ws).unwrap_err() } else { worker.added(&mut ws, false, true).err().unwrap() };
         assert_eq!(error.code, ErrorCode::NotSupported);
         assert_eq!(ws.manifest.website_language, before);
         assert_eq!(Workspace::open(&ws.root).unwrap().manifest.website_language, before);
-        assert_eq!(worker.notes.lock().unwrap().len(), 1, "the failed save must not discard the note");
-        assert!(if claimed { notes::was_read(&inbox, 71) } else { notes::claim(&inbox).len() == 1 });
+        assert_eq!(worker.notes.lock().unwrap().len(), usize::from(!claimed), "an undelivered note stays in the unread queue after a failed save");
+        assert_eq!(worker.pending_read.len(), usize::from(claimed), "a delivered note stays pending acknowledgement after a failed save");
+        assert_eq!(notes::was_read(&inbox, 71), claimed);
+        assert!(notes::claim(&inbox).is_empty(), "a claimed or taken-back note cannot also be delivered by a hook");
+        ws.reload().unwrap();
+        if claimed {
+            worker.relay_read_notes(&mut ws).unwrap();
+        } else {
+            let added = worker.added(&mut ws, false, true).unwrap().unwrap();
+            assert!(added.prompt.contains("Translate the site into German"));
+            deliver_added(&mut worker, &mut ws, &added);
+        }
+        assert!(worker.notes.lock().unwrap().is_empty());
+        assert!(worker.pending_read.is_empty());
+        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.website_language, Some(WebsiteLanguage::Requested { tag: "de".into() }));
     }
 }
 

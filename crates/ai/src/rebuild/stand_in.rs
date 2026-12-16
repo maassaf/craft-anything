@@ -44,8 +44,8 @@ impl StandIns {
             let running = Arc::new(AtomicBool::new(true));
             let clean_room = opts.clean_room.unwrap_or(false);
             let feed = Arc::new(Mutex::new(feed::FeedLog::open(&ws)));
-            if let Some(shown) = opts.shown {
-                feed.lock().unwrap_or_else(PoisonError::into_inner).push(feed::FeedItem::User(feed::UserItem::new(shown, opts.shown_pictures)));
+            if let Some(user) = opts.feed_user() {
+                feed.lock().unwrap_or_else(PoisonError::into_inner).push(feed::FeedItem::User(user));
             }
             all.lock().unwrap_or_else(PoisonError::into_inner).push(Handle {
                 root: ws.root.clone(),
@@ -63,6 +63,7 @@ impl StandIns {
                 running,
                 preview: Arc::default(),
                 notes: Arc::default(),
+                returned_notes: Arc::default(),
                 clean_room,
                 feed,
                 root: ws.root.clone(),
@@ -84,8 +85,9 @@ impl StandIns {
     /// The project's latest run reports `e` (kept in its feed too). A `Finished` ends it.
     /// False when no run was started for it.
     pub fn send(&self, root: &Path, e: RunEvent) -> bool {
+        let canonical = std::fs::canonicalize(root).ok();
         let all = self.started.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(h) = all.iter().rev().find(|h| h.root == root) else { return false };
+        let Some(h) = all.iter().rev().find(|h| h.root == root || canonical.as_ref() == Some(&h.root)) else { return false };
         let mut feed = h.feed.lock().unwrap_or_else(PoisonError::into_inner);
         let done = matches!(e, RunEvent::Finished { .. });
         feed.record_and_send(e, &h.tx);

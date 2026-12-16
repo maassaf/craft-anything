@@ -84,11 +84,7 @@ impl SharedConversation {
                         let Some(conversation) = conversation.as_mut() else { continue };
                         let events = conversation.poll();
                         if events.iter().any(|event| matches!(event, AgentEvent::ToolFinished { .. } | AgentEvent::TurnDone { .. })) {
-                            let refresh = {
-                                let mut session = engine.session();
-                                let project = session.project.clone();
-                                project.map(|project| session.open_project(project)).transpose()
-                            };
+                            let refresh = engine.session().refresh_project();
                             if let Err(error) = refresh {
                                 let _ = output.send(AgentEvent::Error {
                                     message: format!("Couldn't refresh the shared investigation: {}", error.message),
@@ -155,22 +151,21 @@ fn prepare(engine: &Engine, keys: &crate::KeyStore, entry: &BackendEntry, beginn
 
 impl Conversation for SharedConversation {
     fn send(&mut self, text: &str) {
+        if let Err(error) = self.try_send(text) {
+            let _ = self.report.send(AgentEvent::Error { message: error.message, remediation: error.remediation, log: None });
+        }
+    }
+
+    fn try_send(&mut self, text: &str) -> Result<(), ToolError> {
         if self.busy.swap(true, Ordering::SeqCst) {
-            let _ = self.report.send(AgentEvent::Error {
-                message: "Still working on the last message.".into(),
-                remediation: Some("Wait for it to finish or press stop.".into()),
-                log: None,
-            });
-            return;
+            return Err(ToolError::invalid("Still working on the last message.").with_remediation("Wait for it to finish or press stop."));
         }
         if self.commands.send(Command::Send(text.into())).is_err() {
             self.busy.store(false, Ordering::SeqCst);
-            let _ = self.report.send(AgentEvent::Error {
-                message: "The investigation worker is no longer running.".into(),
-                remediation: Some("Start a new conversation and try again.".into()),
-                log: None,
-            });
+            return Err(ToolError::new(ErrorCode::EngineMissing, "The investigation worker is no longer running.")
+                .with_remediation("Start a new conversation and try again."));
         }
+        Ok(())
     }
 
     fn session_id(&self) -> Option<String> {
@@ -201,6 +196,49 @@ mod tests {
     use super::*;
     use crate::{BackendConfig, BackendKind};
     use craft_anything_engine::target::Target;
+
+    #[test]
+    fn checked_submissions_keep_busy_and_closed_refusals_out_of_the_next_turn() {
+        let (commands, requests) = std::sync::mpsc::channel();
+        let (report, events) = std::sync::mpsc::channel();
+        let mut conversation =
+            SharedConversation { commands, events, report, busy: Arc::new(AtomicBool::new(true)), session: Arc::new(Mutex::new(Some("saved-session".into()))) };
+        for retry in [false, true] {
+            conversation.busy.store(true, Ordering::SeqCst);
+            let result = if retry { conversation.try_retry("request") } else { conversation.try_send("request") };
+            assert_eq!(result.unwrap_err().code, ErrorCode::BadInput);
+            assert!(conversation.poll().is_empty(), "a checked busy refusal must not leak events into the next turn");
+            assert!(requests.try_recv().is_err(), "a busy request was not enqueued");
+
+            conversation.busy.store(false, Ordering::SeqCst);
+            if retry {
+                conversation.try_retry("request").unwrap();
+            } else {
+                conversation.try_send("request").unwrap();
+            }
+            let expected = if retry { crate::failure::CONTINUE_TURN } else { "request" };
+            assert!(matches!(requests.try_recv().unwrap(), Command::Send(text) if text == expected));
+            conversation.report.send(AgentEvent::TextDelta { text: "accepted".into() }).unwrap();
+            assert!(matches!(conversation.poll().as_slice(), [AgentEvent::TextDelta { text }] if text == "accepted"));
+        }
+        for retry in [false, true] {
+            conversation.busy.store(true, Ordering::SeqCst);
+            if retry {
+                conversation.retry("event-only retry");
+            } else {
+                conversation.send("event-only send");
+            }
+            assert!(matches!(conversation.poll().as_slice(), [AgentEvent::Error { .. }]), "event-only callers still receive one refusal");
+        }
+        drop(requests);
+        for retry in [false, true] {
+            conversation.busy.store(false, Ordering::SeqCst);
+            let result = if retry { conversation.try_retry("request") } else { conversation.try_send("request") };
+            assert_eq!(result.unwrap_err().code, ErrorCode::EngineMissing);
+            assert!(!conversation.is_busy());
+            assert!(conversation.poll().is_empty(), "a checked closed-worker refusal is returned directly");
+        }
+    }
 
     #[test]
     fn a_clean_room_chat_does_not_continue_a_deep_one() {

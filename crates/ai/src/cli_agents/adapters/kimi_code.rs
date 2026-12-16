@@ -253,7 +253,7 @@ mod tests {
         let mut spec = CliSpec::new(kimi_config(), options, false, None);
         spec.deep = true;
         spec.project = inbox.parent().map(Path::to_path_buf);
-        spec.builder = Some(super::super::super::Builder { investigation: None, inbox: inbox.to_path_buf() });
+        spec.builder = Some(super::super::super::Builder { investigation: None, inbox: inbox.to_path_buf(), inbox_generation: None });
         spec
     }
 

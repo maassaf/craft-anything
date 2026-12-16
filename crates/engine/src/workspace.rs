@@ -29,7 +29,9 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
+pub mod lifecycle;
 pub mod progress;
+pub use lifecycle::{ProjectGuard, ProjectIdentity};
 
 pub const MANIFEST: &str = "craft.json";
 
@@ -98,7 +100,7 @@ pub const GHIDRA_STOPPED: &str = "ghidra-stopped";
 pub const GHIDRA_STOP_LOCK: &str = "ghidra-stop.lock";
 
 /// The current `craft.json` format version. Bumping it means appending a step to [`MANIFEST_STEPS`].
-pub const MANIFEST_VERSION: u32 = 10;
+pub const MANIFEST_VERSION: u32 = 11;
 
 /// The steps that bring an older `craft.json` forward; step `i` goes from version `i` to `i + 1`.
 const MANIFEST_STEPS: &[versioned::Step<Value>] = &[
@@ -112,6 +114,7 @@ const MANIFEST_STEPS: &[versioned::Step<Value>] = &[
     manifest_v7_to_v8,
     manifest_v8_to_v9,
     manifest_v9_to_v10,
+    manifest_v10_to_v11,
 ];
 const _: () = assert!(MANIFEST_STEPS.len() == MANIFEST_VERSION as usize, "one step per craft.json version");
 
@@ -196,6 +199,12 @@ fn manifest_v9_to_v10(doc: &mut Value) -> Result<(), String> {
         obj.insert("limits_to_tell".into(), Value::from("changed"));
     }
     Ok(())
+}
+
+/// Version 11 binds new projects to an incarnation independent of their path and clock.
+/// Legacy projects keep None; an already-open legacy writer never adopts a later project's id.
+fn manifest_v10_to_v11(doc: &mut Value) -> Result<(), String> {
+    if doc.is_object() { Ok(()) } else { Err("the manifest isn't a JSON object".into()) }
 }
 
 /// Read a `craft.json` document of any version this build understands. A newer manifest is read
@@ -516,6 +525,11 @@ pub struct Manifest {
     /// The craft.json format version. Missing means 0: written before files had versions.
     #[serde(default)]
     pub version: u32,
+    /// Immutable identity assigned on creation. None identifies a legacy project, whose open
+    /// writers also retain the original directory handle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "generation_schema")]
+    pub generation: Option<String>,
     pub name: String,
     /// What the person asked for, in their words.
     pub request: String,
@@ -641,10 +655,11 @@ impl Manifest {
     }
 
     /// The manifest for a new project, at the current format version.
-    fn new(name: &str, request: &str, target: TargetRef) -> Manifest {
+    fn new(name: &str, request: &str, target: TargetRef) -> Result<Manifest, ToolError> {
         let now = now_ms();
-        Manifest {
+        Ok(Manifest {
             version: MANIFEST_VERSION,
+            generation: Some(lifecycle::generation()?),
             name: name.trim().to_string(),
             request: request.trim().to_string(),
             website_language: None,
@@ -675,7 +690,7 @@ impl Manifest {
             awaiting_check: false,
             not_working_checks: 0,
             decompiled: false,
-        }
+        })
     }
 
     /// The saved session, if `agent` (`claude-code`, `codex`…) saved it: another agent can't
@@ -987,6 +1002,18 @@ impl ProjectUsage {
         self.last_run.as_ref().map(|run| run.attempt).filter(|attempt| *attempt != 0)
     }
 
+    /// Record a running project's usage using the identity captured when that run started.
+    /// Returns the attempt of the saved latest-run tally, if it has one.
+    pub fn update_project(identity: &ProjectIdentity, f: impl FnOnce(&mut ProjectUsage)) -> Result<Option<u64>, ToolError> {
+        let _project = identity.reserve_exclusive()?;
+        Self::update(identity.root(), f)
+    }
+
+    pub fn reset_project(identity: &ProjectIdentity) -> Result<PathBuf, ToolError> {
+        let _project = identity.reserve_exclusive()?;
+        Self::reset(identity.root())
+    }
+
     /// Change the saved usage (the run's job). A file from a newer Craft Anything, or one that
     /// can't be read, is left alone: writing over it would lose what it counted. Returns the
     /// attempt of the saved latest-run tally, if it has one.
@@ -1139,6 +1166,7 @@ impl ProjectUsage {
 pub struct Workspace {
     pub root: PathBuf,
     pub manifest: Manifest,
+    identity: Option<ProjectIdentity>,
 }
 
 /// Take [`MANIFEST_LOCK`], waiting a moment for another save. The returned file holds the lock;
@@ -1294,32 +1322,115 @@ pub fn suggest_name(request: &str, target: &TargetRef) -> String {
     }
 }
 
+fn fresh_root(projects_dir: &Path, manifest: &Manifest) -> Result<(PathBuf, ProjectGuard), ToolError> {
+    std::fs::create_dir_all(projects_dir).map_err(|error| ToolError::io(projects_dir.display(), error))?;
+    let base = slug(&manifest.name);
+    let mut root = projects_dir.join(&base);
+    let mut n = 2;
+    while let Err(error) = std::fs::create_dir(&root) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(ToolError::io(root.display(), error));
+        }
+        if std::fs::symlink_metadata(&root).is_ok_and(|metadata| lifecycle::ordinary_directory(&metadata))
+            && lifecycle::entry_exists(&root.join(MANIFEST)).is_ok_and(|exists| !exists)
+            && let Ok(mut guard) = ProjectGuard::terminal_shell(&root)
+            && matches!(folder_state_except_reservation(&root, true), Ok(FolderState::Empty))
+        {
+            // Claim the next incarnation while still holding the surviving coordination lock.
+            guard.begin(manifest)?;
+            return Ok((root, guard));
+        }
+        if n > 999 {
+            return Err(ToolError::io(root.display(), error));
+        }
+        root = projects_dir.join(format!("{base}-{n}"));
+        n += 1;
+    }
+    let guard = ProjectGuard::prepare(&root, manifest)?;
+    Ok((root, guard))
+}
+
+fn configure_creation(folder: &Path, manifest: &mut Manifest, existing: Option<ExistingFiles>, reserved: bool) -> Result<(), ToolError> {
+    match folder_state_except_reservation(folder, reserved)? {
+        FolderState::Empty => Ok(()),
+        FolderState::Project => Err(ToolError::invalid(format!("{} is already a project.", folder.display()))),
+        FolderState::HasFiles { names, .. } => {
+            let Some(existing) = existing else {
+                return Err(ToolError::invalid(format!("{} already has files.", folder.display())).with_remediation(
+                    "Say what they are: the app itself, to edit in place (existing: edit), or material to start from, with the app built in app/ beside them (existing: start_from).",
+                ));
+            };
+            let mut clashes = Vec::new();
+            for name in OWN_NAMES.iter().copied().chain((existing == ExistingFiles::StartFrom).then_some("app")) {
+                if !(reserved && name == "inbox") && lifecycle::entry_exists(&folder.join(name))? {
+                    clashes.push(name);
+                }
+            }
+            if !clashes.is_empty() {
+                return Err(ToolError::invalid(format!(
+                    "{} already has {}, which Craft Anything would keep its own files in.",
+                    folder.display(),
+                    clashes.join(", ")
+                ))
+                .with_remediation("Pick another folder, or move those out of it first; Craft Anything never replaces your files."));
+            }
+            manifest.app_in_root = existing == ExistingFiles::Edit;
+            manifest.start_files = names;
+            Ok(())
+        }
+    }
+}
+
 impl Workspace {
     /// Create a new workspace folder under `projects_dir` (a fresh, unique folder).
     pub fn create(projects_dir: &Path, name: &str, request: &str, target: TargetRef) -> Result<Workspace, ToolError> {
-        Workspace::create_with(projects_dir, name, request, target, |_| {})
+        Self::create_with(projects_dir, name, request, target, |_| {})
     }
 
-    /// [`Workspace::create`], with `init` filling in what the project starts with before its first
-    /// save, so a project on disk never lacks them (a second save could fail and leave it without).
+    /// Create a project with its initial choices present in the first published manifest.
     pub fn create_with(projects_dir: &Path, name: &str, request: &str, target: TargetRef, init: impl FnOnce(&mut Manifest)) -> Result<Workspace, ToolError> {
-        std::fs::create_dir_all(projects_dir).map_err(|e| ToolError::io(projects_dir.display(), e))?;
-        let base = slug(name);
-        let mut root = projects_dir.join(&base);
-        let mut n = 2;
-        // create_dir (not _all) fails if the folder exists, so two creators never share one.
-        while let Err(e) = std::fs::create_dir(&root) {
-            if e.kind() != std::io::ErrorKind::AlreadyExists || n > 999 {
-                return Err(ToolError::io(root.display(), e));
-            }
-            root = projects_dir.join(format!("{base}-{n}"));
-            n += 1;
-        }
-        let mut manifest = Manifest::new(name, request, target);
+        let mut manifest = Manifest::new(name, request, target)?;
         init(&mut manifest);
-        let ws = Workspace { root, manifest };
-        ws.save()?;
-        Ok(ws)
+        let (root, guard) = fresh_root(projects_dir, &manifest)?;
+        Self::publish(root, manifest, guard)
+    }
+
+    fn publish(root: PathBuf, manifest: Manifest, mut guard: ProjectGuard) -> Result<Workspace, ToolError> {
+        let _manifest_lock = lock_manifest(&root)?;
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| ToolError::internal(error.to_string()))?;
+        write_atomic(&root.join(MANIFEST), &bytes)?;
+        guard.activate(&manifest).map_err(|mut error| {
+            error.message = format!("Project creation did not finish: {}", error.message);
+            let recovery = format!(
+                "The project files remain at {}. An interrupted creation may be readable but refuse saves. Open it to inspect or delete it; delete it in Craft Anything before reusing this folder, or choose another folder.",
+                root.display()
+            );
+            let guidance = error.remediation.take().map_or_else(|| recovery.clone(), |previous| format!("{previous} {recovery}"));
+            error.with_remediation(guidance)
+        })?;
+        let identity = ProjectIdentity::capture(&root, &manifest)?;
+        guard.check(&identity)?;
+        Ok(Workspace { root, manifest, identity: Some(identity) })
+    }
+
+    /// A display-only project has no authority to write a filesystem project at this path.
+    pub fn for_display(root: PathBuf, manifest: Manifest) -> Workspace {
+        Workspace { root, manifest, identity: None }
+    }
+
+    pub fn identity(&self) -> Result<&ProjectIdentity, ToolError> {
+        self.identity.as_ref().ok_or_else(lifecycle::changed)
+    }
+
+    pub fn reserve(&self) -> Result<ProjectGuard, ToolError> {
+        self.identity()?.check_directory(&self.root)?;
+        self.identity()?.reserve()
+    }
+
+    /// Reserve one compound manifest operation, including this workspace's captured path.
+    pub fn reserve_exclusive(&self) -> Result<ProjectGuard, ToolError> {
+        self.identity()?.check_directory(&self.root)?;
+        self.identity()?.reserve_exclusive()
     }
 
     /// Rename the project (its name, not its folder). The name is the person's: a run saving the
@@ -1337,77 +1448,95 @@ impl Workspace {
     /// questions or usage. An app edited in place is copied into the copy's app/. What a build
     /// makes again (dependencies, compiler output) is left out.
     pub fn duplicate(&self, name: &str) -> Result<Workspace, ToolError> {
+        self.duplicate_using(name, |from, to, skip| copy_tree(from, to, skip, 0))
+    }
+
+    fn duplicate_using(&self, name: &str, mut copy: impl FnMut(&Path, &Path, &dyn Fn(&Path) -> bool) -> Result<(), ToolError>) -> Result<Workspace, ToolError> {
+        let source = self.reserve_exclusive()?;
         let parent = self.root.parent().ok_or_else(|| ToolError::invalid(format!("{} has no parent folder to copy it into.", self.root.display())))?;
-        let m = &self.manifest;
-        let mut copy = Workspace::create(parent, name, &m.request, m.target.clone())?;
-        let in_place = m.app_in_root;
-        let app = self.app_dir();
-        if app.is_dir() {
-            copy_tree(&app, &copy.app_dir(), &|p| rebuilt(p) || (in_place && self.is_own_record(p)), 0)?;
-        }
-        for dir in ["reference", "capture"] {
-            let from = self.root.join(dir);
-            if from.is_dir() {
-                copy_tree(&from, &copy.root.join(dir), &rebuilt, 0)?;
+        let m = Self::read_manifest_at(&self.root)?;
+        let mut manifest = Manifest::new(name, &m.request, m.target.clone())?;
+        let (root, guard) = fresh_root(parent, &manifest)?;
+        let app = if m.app_in_root { self.root.clone() } else { self.root.join("app") };
+        let copied = (|| {
+            if app.is_dir() {
+                copy(&app, &root.join("app"), &|p| rebuilt(p) || (m.app_in_root && self.is_own_record(p)))?;
             }
+            for dir in ["reference", "capture"] {
+                let from = self.root.join(dir);
+                if from.is_dir() {
+                    copy(&from, &root.join(dir), &rebuilt)?;
+                }
+            }
+            source.check(self.identity()?)
+        })();
+        if let Err(error) = copied {
+            return Err(error.with_remediation(format!(
+                "The incomplete copy remains at {} with its reservation. No project was published there; keep those files or choose another destination.",
+                root.display()
+            )));
         }
-        copy.manifest.stack.clone_from(&m.stack);
-        copy.manifest.checks.clone_from(&m.checks);
-        copy.manifest.last_reply.clone_from(&m.last_reply);
-        // Ready stays ready; anything else can carry on (with a new conversation).
-        copy.manifest.status = if m.status == Status::Ready { Status::Ready } else { Status::Stopped };
-        copy.save()?;
-        let (budget, build_budget, command_limit, generate, builder, allowed, questions, approvals) = (
-            m.asset_budget_usd,
-            m.build_budget_usd,
-            m.command_limit_minutes,
-            m.generate_assets,
-            m.builder.clone(),
-            m.allowed_actions.clone(),
-            m.questions,
-            m.approvals.clone(),
-        );
-        let language = Workspace::open(&self.root)?.manifest.website_language;
-        copy.set_person(|c| {
-            c.asset_budget_usd = budget;
-            c.build_budget_usd = build_budget;
-            c.command_limit_minutes = command_limit;
-            c.generate_assets = generate;
-            c.builder = builder;
-            c.allowed_actions = allowed;
-            c.questions = questions;
-            c.approvals = approvals;
-            c.website_language = language;
-        })?;
-        Ok(copy)
+        manifest.stack = m.stack;
+        manifest.checks = m.checks;
+        manifest.last_reply = m.last_reply;
+        manifest.status = if m.status == Status::Ready { Status::Ready } else { Status::Stopped };
+        manifest.asset_budget_usd = m.asset_budget_usd;
+        manifest.build_budget_usd = m.build_budget_usd;
+        manifest.command_limit_minutes = m.command_limit_minutes;
+        manifest.generate_assets = m.generate_assets;
+        manifest.builder = m.builder;
+        manifest.allowed_actions = m.allowed_actions;
+        manifest.questions = m.questions;
+        manifest.approvals = m.approvals;
+        manifest.website_language = m.website_language;
+        Self::publish(root, manifest, guard)
     }
 
     /// Delete the project: everything Craft Anything made in its folder (its records, checks and
     /// what was built in app/). The person's own files stay: an app edited in place, and the
-    /// files a project started from. A folder left empty is removed. This can't be undone.
+    /// files a project started from. A terminal reservation remains in inbox/ so old writers
+    /// cannot regain authority when the folder is reused. This can't be undone.
     pub fn delete(self) -> Result<(), ToolError> {
-        if !self.root.join(MANIFEST).is_file() {
-            return Err(ToolError::invalid(format!("{} isn't a project folder.", self.root.display())));
+        self.delete_using(|_| Ok(()))
+    }
+
+    fn delete_using(self, before_remove: impl Fn(&Path) -> Result<(), ToolError>) -> Result<(), ToolError> {
+        self.identity()?.check_directory(&self.root)?;
+        let mut guard = self.identity()?.reserve_delete()?;
+        let manifest = Self::read_manifest_at(&self.root)?;
+        let mut paths = Vec::new();
+        if !manifest.app_in_root {
+            paths.push(self.root.join("app"));
         }
-        let gone = |p: &Path| -> Result<(), ToolError> {
-            let r = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
-            match r {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ToolError::io(p.display(), e)),
-                _ => Ok(()),
+        paths.extend(OWN_NAMES.iter().filter(|name| **name != MANIFEST && **name != "inbox").map(|name| self.root.join(name)));
+        let inbox = self.inbox_dir();
+        for entry in std::fs::read_dir(&inbox).map_err(|error| ToolError::io(inbox.display(), error))? {
+            let entry = entry.map_err(|error| ToolError::io(inbox.display(), error))?;
+            if entry.file_name() != lifecycle::LOCK && entry.file_name() != lifecycle::RECORD {
+                paths.push(entry.path());
             }
+        }
+        let mut descendants = ProjectGuard::descendants(&paths)?;
+        // First end this incarnation. A cleanup failure remains readable and can be deleted
+        // again, but no writer may revive its manifest, conversation, inbox, logs or usage.
+        guard.terminate()?;
+        let mut gone = |path: &Path| -> Result<(), ToolError> {
+            before_remove(path)?;
+            descendants.remove_legacy_manifests(path)?;
+            let metadata = match std::fs::symlink_metadata(path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(ToolError::io(path.display(), error)),
+            };
+            let result = if metadata.is_dir() && !metadata.file_type().is_symlink() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+            result.map_err(|error| ToolError::io(path.display(), error))
         };
-        if !self.manifest.app_in_root {
-            gone(&self.app_dir())?;
+        for path in paths {
+            gone(&path)?;
         }
-        // craft.json last: a delete that stops part-way leaves a project that can be deleted again.
-        for name in OWN_NAMES.iter().filter(|n| **n != MANIFEST) {
-            gone(&self.root.join(name))?;
-        }
-        gone(&self.root.join(MANIFEST))?;
-        if std::fs::read_dir(&self.root).is_ok_and(|mut d| d.next().is_none()) {
-            let _ = std::fs::remove_dir(&self.root);
-        }
-        Ok(())
+        // A partial deletion keeps craft.json so the same incarnation can be retried. The
+        // terminal reservation and its parent directory deliberately survive successful delete.
+        gone(&self.root.join(MANIFEST))
     }
 
     /// Start a project in `folder` itself, a folder the person picked. A missing or empty folder
@@ -1416,10 +1545,10 @@ impl Workspace {
     /// them. A folder that's already a project, or that has something named like a file Craft
     /// Anything keeps there, is refused, so nothing of theirs is ever replaced.
     pub fn create_at(folder: &Path, name: &str, request: &str, target: TargetRef, existing: Option<ExistingFiles>) -> Result<Workspace, ToolError> {
-        Workspace::create_at_with(folder, name, request, target, existing, |_| {})
+        Self::create_at_with(folder, name, request, target, existing, |_| {})
     }
 
-    /// [`Workspace::create_at`], with `init` as in [`Workspace::create_with`].
+    /// Create a project in this folder with its initial choices in the first published manifest.
     pub fn create_at_with(
         folder: &Path,
         name: &str,
@@ -1428,44 +1557,45 @@ impl Workspace {
         existing: Option<ExistingFiles>,
         init: impl FnOnce(&mut Manifest),
     ) -> Result<Workspace, ToolError> {
-        let mut manifest = Manifest::new(name, request, target);
+        let mut manifest = Manifest::new(name, request, target)?;
         init(&mut manifest);
-        match folder_state(folder)? {
-            FolderState::Empty => std::fs::create_dir_all(folder).map_err(|e| ToolError::io(folder.display(), e))?,
-            FolderState::Project => {
-                return Err(ToolError::invalid(format!("{} is already a project.", folder.display()))
-                    .with_remediation("Open it to keep working on it, or pick another folder for a new one."));
-            }
-            FolderState::HasFiles { names, .. } => {
-                let Some(existing) = existing else {
-                    return Err(ToolError::invalid(format!("{} already has files.", folder.display())).with_remediation(
-                        "Say what they are: the app itself, to edit in place (existing: edit), or material to start from, with the app built in app/ beside them (existing: start_from).",
-                    ));
-                };
-                let clash = clashes(folder, existing);
-                if !clash.is_empty() {
-                    return Err(ToolError::invalid(format!(
-                        "{} already has {}, which Craft Anything would keep its own files in.",
-                        folder.display(),
-                        clash.join(", ")
-                    ))
-                    .with_remediation("Pick another folder, or move those out of it first; Craft Anything never replaces your files."));
-                }
-                manifest.app_in_root = existing == ExistingFiles::Edit;
-                manifest.start_files = names;
-            }
+        if lifecycle::entry_exists(&folder.join(MANIFEST))? {
+            return Err(ToolError::invalid(format!("{} is already a project.", folder.display()))
+                .with_remediation(
+                    "Open it to keep working on it. If an earlier creation was interrupted, it may be readable but refuse saves: delete it in Craft Anything before reusing this folder, or pick another folder for a new one.",
+                ));
         }
-        let ws = Workspace { root: folder.to_path_buf(), manifest };
-        ws.save()?;
-        Ok(ws)
+        let mut guard = if lifecycle::entry_exists(&folder.join("inbox"))? {
+            // Only a verified, fully cleaned terminal reservation is ours to reuse.
+            ProjectGuard::terminal_shell(folder)?
+        } else {
+            configure_creation(folder, &mut manifest, existing, false)?;
+            std::fs::create_dir_all(folder).map_err(|error| ToolError::io(folder.display(), error))?;
+            ProjectGuard::prepare(folder, &manifest)?
+        };
+        configure_creation(folder, &mut manifest, existing, true)?;
+        guard.begin(&manifest)?;
+        Self::publish(folder.to_path_buf(), manifest, guard)
     }
 
     pub fn open(root: &Path) -> Result<Workspace, ToolError> {
+        // Capture the directory before reading its manifest, then check it again. The handle
+        // stays with every clone, including legacy projects whose generation remains None.
+        let directory = same_file::Handle::from_path(root).map_err(|error| ToolError::io(root.display(), error))?;
+        let manifest = Self::read_manifest_at(root)?;
+        let identity = ProjectIdentity::capture(root, &manifest)?;
+        if !identity.is_directory(&directory) {
+            return Err(lifecycle::changed());
+        }
+        Ok(Workspace { root: root.to_path_buf(), manifest, identity: Some(identity) })
+    }
+
+    pub(super) fn read_manifest_at(root: &Path) -> Result<Manifest, ToolError> {
         let path = root.join(MANIFEST);
-        let bytes = std::fs::read(&path).map_err(|e| ToolError::io(path.display(), e))?;
-        let manifest = read_manifest(&bytes)
-            .map_err(|e| if e.code == ErrorCode::NotSupported { e } else { ToolError::invalid(format!("{} is unreadable: {}", path.display(), e.message)) })?;
-        Ok(Workspace { root: root.to_path_buf(), manifest })
+        let bytes = read_file_capped(&path, u64::MAX)?;
+        read_manifest(&bytes).map_err(|error| {
+            if error.code == ErrorCode::NotSupported { error } else { ToolError::invalid(format!("{} is unreadable: {}", path.display(), error.message)) }
+        })
     }
 
     /// Made by a newer Craft Anything: it can be looked at but not changed (saving is refused, so
@@ -1476,37 +1606,36 @@ impl Workspace {
 
     /// Re-read the manifest from disk (another process may have changed it).
     pub fn reload(&mut self) -> Result<(), ToolError> {
-        *self = Workspace::open(&self.root)?;
+        self.identity()?.check_directory(&self.root)?;
+        self.manifest = self.identity()?.workspace()?.manifest;
         Ok(())
     }
 
-    /// Save the manifest. The fields the person owns (see [`Workspace::set_person`]) are kept as
-    /// they are on disk, so a writer holding an older copy (a run that started before the person
-    /// raised the budget) can't undo their change. The read and the write happen under
-    /// [`MANIFEST_LOCK`], so no save from another process can land between them and be lost.
+    /// Save only this incarnation, preserving the person's latest choices from disk. A missing
+    /// or unreadable manifest is an error, never permission to create another project.
     pub fn save(&self) -> Result<(), ToolError> {
-        self.refuse_read_only()?;
-        let _lock = lock_manifest(&self.root)?;
-        let mut m = self.manifest.clone();
-        if let Some(disk) = self.saved_now()? {
-            m.take_person_fields(&disk);
-        }
-        self.write_manifest_locked(&m)
+        let guard = self.reserve_exclusive()?;
+        let _manifest_lock = lock_manifest(&self.root)?;
+        let mut manifest = self.manifest.clone();
+        manifest.take_person_fields(&Self::read_manifest_at(&self.root)?);
+        self.write_manifest(&manifest, &guard)
     }
 
-    /// Change the fields the person owns (the asset budget, whether assets are generated, the
-    /// actions always allowed): start from what's on disk, apply `f` and save. This is the only
-    /// way they change. The read, `f` and the write happen under [`MANIFEST_LOCK`], so what `f`
-    /// decides on is still what's saved when another process is saving too. `f` must not save the
-    /// manifest itself: the lock is already held.
+    /// Change the fields the person owns under the same project reservation as run saves.
     pub fn set_person(&mut self, f: impl FnOnce(&mut Manifest)) -> Result<(), ToolError> {
-        self.refuse_read_only()?;
-        let _lock = lock_manifest(&self.root)?;
-        if let Some(disk) = self.saved_now()? {
-            self.manifest.take_person_fields(&disk);
+        if self.is_read_only() {
+            return Err(lifecycle::newer_project(self.manifest.version));
         }
-        f(&mut self.manifest);
-        self.write_manifest_locked(&self.manifest)
+        let guard = self.reserve_exclusive()?;
+        self.set_person_reserved(&guard, f)
+    }
+
+    /// Change person-owned fields while a compound operation holds its exclusive reservation.
+    pub fn set_person_reserved(&mut self, guard: &ProjectGuard, f: impl FnOnce(&mut Manifest)) -> Result<(), ToolError> {
+        self.try_set_person_reserved(guard, |manifest| {
+            f(manifest);
+            Ok(())
+        })
     }
 
     /// As [`Workspace::set_person`], but `f` sees the person's fields as saved now and may refuse
@@ -1514,57 +1643,40 @@ impl Workspace {
     /// earlier read: the person may have saved since. A project file that can't be read now is an
     /// error here, so `f` never decides on this copy's older values.
     pub fn try_set_person(&mut self, f: impl FnOnce(&mut Manifest) -> Result<(), ToolError>) -> Result<(), ToolError> {
-        self.refuse_read_only()?;
-        let _lock = lock_manifest(&self.root)?;
-        let disk = Workspace::open(&self.root)?;
-        self.manifest.take_person_fields(&disk.manifest);
-        f(&mut self.manifest)?;
-        self.write_manifest_locked(&self.manifest)
+        if self.is_read_only() {
+            return Err(lifecycle::newer_project(self.manifest.version));
+        }
+        let guard = self.reserve_exclusive()?;
+        self.try_set_person_reserved(&guard, f)
     }
 
-    /// The project file as saved now, the caller holding [`MANIFEST_LOCK`]; none when there is no
-    /// file yet (a project being made). One that is there but can't be read is an error: the
-    /// person's fields in it aren't known, so this copy's older ones are never written over it
-    /// (#2881).
-    fn saved_now(&self) -> Result<Option<Manifest>, ToolError> {
-        match Workspace::open(&self.root) {
-            Ok(disk) => Ok(Some(disk.manifest)),
-            Err(e) if e.code == ErrorCode::NotFound => Ok(None),
-            Err(e) => Err(e.with_remediation("Nothing was written. Put the project file right, or restore it from a copy, then try again.")),
+    fn try_set_person_reserved(&mut self, guard: &ProjectGuard, f: impl FnOnce(&mut Manifest) -> Result<(), ToolError>) -> Result<(), ToolError> {
+        if self.is_read_only() {
+            return Err(lifecycle::newer_project(self.manifest.version));
         }
-    }
-
-    /// The version of the copy read here and the one on disk: saving is refused when either is
-    /// newer than this build understands. This is checked again under [`MANIFEST_LOCK`]; checking
-    /// first keeps a project already known to be read-only from gaining a lock file.
-    fn refuse_read_only(&self) -> Result<(), ToolError> {
-        let newer = self.manifest.version.max(self.version_on_disk());
-        if newer > MANIFEST_VERSION {
-            return Err(newer_manifest_error(newer, &self.manifest.name));
+        self.identity()?.check_directory(&self.root)?;
+        guard.check_exclusive(self.identity()?)?;
+        let _manifest_lock = lock_manifest(&self.root)?;
+        let mut manifest = Self::read_manifest_at(&self.root)?;
+        if manifest.version > MANIFEST_VERSION {
+            return Err(lifecycle::newer_project(manifest.version));
         }
+        f(&mut manifest)?;
+        self.write_manifest(&manifest, guard)?;
+        self.manifest = manifest;
         Ok(())
     }
 
-    /// Write `m`, the caller holding [`MANIFEST_LOCK`], so the version read here is still the one
-    /// on disk when the write lands.
-    fn write_manifest_locked(&self, m: &Manifest) -> Result<(), ToolError> {
-        let newer = m.version.max(self.version_on_disk());
-        if newer > MANIFEST_VERSION {
-            return Err(newer_manifest_error(newer, &self.manifest.name));
+    fn write_manifest(&self, manifest: &Manifest, guard: &ProjectGuard) -> Result<(), ToolError> {
+        guard.check(self.identity()?)?;
+        if !self.identity()?.matches(manifest) {
+            return Err(lifecycle::changed());
         }
-        let bytes = serde_json::to_vec_pretty(m).map_err(|e| ToolError::internal(e.to_string()))?;
+        if manifest.version > MANIFEST_VERSION {
+            return Err(newer_manifest_error(manifest.version, &manifest.name));
+        }
+        let bytes = serde_json::to_vec_pretty(manifest).map_err(|error| ToolError::internal(error.to_string()))?;
         write_atomic(&self.root.join(MANIFEST), &bytes)
-    }
-
-    /// The version of the `craft.json` on disk now (0 when it can't be read). A newer build running
-    /// at the same time may have brought the file forward since this copy was read, and a save from
-    /// this copy would drop the fields it added (review of #2099).
-    fn version_on_disk(&self) -> u32 {
-        std::fs::read(self.root.join(MANIFEST))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|d| d.get("version")?.as_u64())
-            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX))
     }
 
     /// Set the status and note, and save.
@@ -1612,7 +1724,8 @@ impl Workspace {
     /// added; files that aren't PNG, JPEG, WebP or GIF are skipped, and a picture over 20 MB
     /// refuses the whole call before anything is copied.
     pub fn add_references(&self, files: &[PathBuf]) -> Result<usize, ToolError> {
-        copy_pictures(&self.reference_dir(), files).map(|v| v.len())
+        let project = self.reserve()?;
+        copy_pictures(&self.reference_dir(), files, &|| project.check(self.identity()?)).map(|v| v.len())
     }
 
     /// Every generated asset so far, oldest first.
@@ -1633,10 +1746,21 @@ impl Workspace {
 
     /// Add a generated asset to the list.
     pub fn record_asset(&self, rec: AssetRecord) -> Result<(), ToolError> {
-        let mut all = self.assets();
-        all.push(rec);
-        let json = serde_json::to_vec_pretty(&all).map_err(|e| ToolError::internal(e.to_string()))?;
-        write_atomic(&self.root.join(ASSETS), &json)
+        let cost_usd = rec.cost_usd;
+        (|| {
+            let _project = self.reserve_exclusive()?;
+            let mut all = self.assets();
+            all.push(rec);
+            let json = serde_json::to_vec_pretty(&all).map_err(|e| ToolError::internal(e.to_string()))?;
+            write_atomic(&self.root.join(ASSETS), &json)
+        })()
+        .map_err(|mut error: ToolError| {
+            error.message = format!(
+                "This asset's cost (${cost_usd}) was not counted against the project's asset budget. Do not repeat a paid generation to retry recording its cost. {}",
+                error.message
+            );
+            error
+        })
     }
 
     /// Pictures and videos attached to messages (what the person wants changed), kept apart
@@ -1650,6 +1774,7 @@ impl Workspace {
     /// kind's limit (by its size, or by what is read from it) or a failed copy leaves
     /// attachments/ as it was.
     pub fn add_attachments(&self, files: &[PathBuf]) -> Result<Vec<PathBuf>, ToolError> {
+        let _project = self.reserve()?;
         copy_attachments(&self.attachments_dir(), files, &mut |p| open_regular_file(p).map(|(f, _)| Box::new(f) as Box<dyn std::io::Read>))
     }
     pub fn checks_dir(&self) -> PathBuf {
@@ -1835,6 +1960,15 @@ pub enum Approval {
     Refuse,
 }
 
+fn generation_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["string", "null"],
+        "minLength": 32,
+        "maxLength": 32,
+        "pattern": "^[0-9A-Fa-f]{32}$",
+    })
+}
+
 /// `Manifest::approvals` in the published schema: only the kinds' names as keys, which a map's
 /// own schema leaves open.
 fn approvals_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -1944,14 +2078,37 @@ pub enum ExistingFiles {
 }
 
 /// What's already in `folder` under a name Craft Anything would keep its own files in (app/ too
-/// when the app goes beside the person's files). A project can start there only when it's empty.
-pub fn clashes(folder: &Path, existing: ExistingFiles) -> Vec<&'static str> {
-    OWN_NAMES.iter().copied().chain((existing == ExistingFiles::StartFrom).then_some("app")).filter(|n| folder.join(n).exists()).collect()
+/// when the app goes beside the person's files). A busy reservation is reported without waiting.
+/// A project can start there only when it's empty.
+pub fn clashes(folder: &Path, existing: ExistingFiles) -> Result<Vec<&'static str>, ToolError> {
+    let terminal = terminal_for_inspection(folder)?;
+    Ok(OWN_NAMES
+        .iter()
+        .copied()
+        .chain((existing == ExistingFiles::StartFrom).then_some("app"))
+        .filter(|name| !(terminal.is_some() && *name == "inbox") && std::fs::symlink_metadata(folder.join(name)).is_ok())
+        .collect())
 }
 
-/// What `folder` holds, for starting a project there.
+/// What `folder` holds, for starting a project there. A picker never waits for a busy reservation.
 pub fn folder_state(folder: &Path) -> Result<FolderState, ToolError> {
-    if folder.join(MANIFEST).is_file() {
+    let terminal = terminal_for_inspection(folder)?;
+    folder_state_except_reservation(folder, terminal.is_some())
+}
+
+fn terminal_for_inspection(folder: &Path) -> Result<Option<ProjectGuard>, ToolError> {
+    if lifecycle::entry_exists(&folder.join(MANIFEST))? {
+        return Ok(None);
+    }
+    match ProjectGuard::try_terminal_shell(folder) {
+        Ok(guard) => Ok(Some(guard)),
+        Err(error) if error.code == ErrorCode::TimedOut => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn folder_state_except_reservation(folder: &Path, reserved: bool) -> Result<FolderState, ToolError> {
+    if lifecycle::entry_exists(&folder.join(MANIFEST))? {
         return Ok(FolderState::Project);
     }
     let rd = match std::fs::read_dir(folder) {
@@ -1959,7 +2116,13 @@ pub fn folder_state(folder: &Path) -> Result<FolderState, ToolError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FolderState::Empty),
         Err(e) => return Err(ToolError::io(folder.display(), e)),
     };
-    let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut names = Vec::new();
+    for entry in rd {
+        let entry = entry.map_err(|error| ToolError::io(folder.display(), error))?;
+        if !reserved || entry.file_name() != "inbox" {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
     if names.is_empty() {
         return Ok(FolderState::Empty);
     }
@@ -1983,12 +2146,13 @@ fn pictures_in(dir: &Path) -> Vec<PathBuf> {
 
 /// Copy pictures into `dir` as picture-N.ext, numbering on from what's there. Files that aren't
 /// PNG, JPEG, WebP or GIF are skipped; a picture over 20 MB is refused before anything is copied.
-fn copy_pictures(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, ToolError> {
+fn copy_pictures(dir: &Path, files: &[PathBuf], check: &dyn Fn() -> Result<(), ToolError>) -> Result<Vec<PathBuf>, ToolError> {
     // Check the whole list first: a mixed add must not leave the valid pictures half-copied when
     // one is too large.
     if let Some(f) = files.iter().find(|f| picture_too_large(f)) {
         return Err(attachment_refusal(f));
     }
+    check()?;
     std::fs::create_dir_all(dir).map_err(|e| ToolError::io(dir.display(), e))?;
     let mut next = pictures_in(dir).iter().map(|p| picture_number(p)).max().unwrap_or(0);
     let mut added = Vec::new();
@@ -1999,6 +2163,7 @@ fn copy_pictures(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, ToolErro
         next += 1;
         let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
         let to = dir.join(format!("picture-{next}.{ext}"));
+        check()?;
         std::fs::copy(f, &to).map_err(|e| ToolError::io(to.display(), e))?;
         added.push(to);
     }
@@ -2353,7 +2518,7 @@ mod tests {
         assert!(!picture_too_large(&exact), "exactly 20 MB is allowed");
         assert!(!picture_too_large(&small));
         let attachments = dir.path().join("attachments");
-        let err = copy_pictures(&attachments, &[small, big]).unwrap_err();
+        let err = copy_pictures(&attachments, &[small, big], &|| Ok(())).unwrap_err();
         assert_eq!(err.code, ErrorCode::OverLimit, "{err:?}");
         assert!(!attachments.join("picture-1.png").exists(), "nothing is copied before the refusal");
     }
@@ -2374,6 +2539,128 @@ mod tests {
         let err = ws.add_attachments(&[big]).unwrap_err();
         assert_eq!(err.code, ErrorCode::OverLimit, "{err:?}");
         assert!(!ws.attachments_dir().join("picture-1.png").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reference_copies_recheck_a_nested_projects_retained_reservation() {
+        for replace in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let parent = Workspace::create(dir.path(), "Parent", "Build a site", TargetRef::None).unwrap();
+            let root = parent.app_dir().join("child");
+            let child = Workspace::create_at(&root, "Child", "Build another site", TargetRef::None, None).unwrap();
+            let picture = dir.path().join("source.png");
+            std::fs::write(&picture, b"picture bytes").unwrap();
+            let guard = child.reserve().unwrap();
+            assert_eq!(parent.clone().delete().unwrap_err().code, ErrorCode::TimedOut);
+            // A nonparticipating external remover can still change the namespace. Keep the
+            // before-write identity checks as well as coordinating Craft's own deletions.
+            std::fs::remove_dir_all(&parent.root).unwrap();
+            assert!(!root.exists());
+            let replacement = replace.then(|| Workspace::create_at(&root, "Replacement", "Keep this project", TargetRef::None, None).unwrap());
+            let before = replacement.as_ref().map(|ws| std::fs::read(ws.root.join(MANIFEST)).unwrap());
+            let error = copy_pictures(&child.reference_dir(), &[picture], &|| guard.check(child.identity()?)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::FileChanged);
+            assert!(!child.reference_dir().exists(), "a delayed copy must not recreate reference/ or put pictures in a replacement");
+            if let Some(before) = before {
+                assert_eq!(std::fs::read(root.join(MANIFEST)).unwrap(), before);
+            } else {
+                assert!(!root.exists(), "the deleted child directory stays absent");
+            }
+        }
+    }
+
+    #[test]
+    fn nested_picture_writes_and_parent_deletion_reserve_each_other() {
+        for late_parent in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("parent");
+            std::fs::create_dir(&root).unwrap();
+            let mut parent = (!late_parent).then(|| Workspace::create_at(&root, "Parent", "Keep the child while it writes", TargetRef::None, None).unwrap());
+            let app = root.join("app");
+            std::fs::create_dir(&app).unwrap();
+            std::fs::write(app.join(MANIFEST), br#"{"fixture": true}"#).unwrap();
+            let child = Workspace::create_at(&app.join("child"), "Child", "Keep my pictures", TargetRef::None, None).unwrap();
+            let picture = directory.path().join("source.png");
+            std::fs::write(&picture, b"picture bytes").unwrap();
+            let guard = child.reserve().unwrap();
+            if late_parent {
+                // The parent's fresh directory existed before its reservation was published.
+                // This child operation therefore has no ancestor lock to protect it.
+                let manifest = Manifest::new("Parent", "Keep the existing child operation", TargetRef::None).unwrap();
+                let preparing = ProjectGuard::prepare(&root, &manifest).unwrap();
+                parent = Some(Workspace::publish(root.clone(), manifest, preparing).unwrap());
+            }
+            let parent = parent.unwrap();
+            let record_path = parent.inbox_dir().join(lifecycle::RECORD);
+            let before = std::fs::read(&record_path).unwrap();
+            let deletion_waits = || {
+                let error = parent.clone().delete().expect_err("a parent deletion must wait for the nested picture write");
+                assert_eq!(error.code, ErrorCode::TimedOut);
+                assert_eq!(std::fs::read(&record_path).unwrap(), before, "a blocked deletion must not terminate the parent");
+            };
+            // Try the real deletion after each identity check, immediately before mkdir/copy.
+            let copied = copy_pictures(&child.reference_dir(), std::slice::from_ref(&picture), &|| {
+                guard.check(child.identity()?)?;
+                deletion_waits();
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(&copied[0]).unwrap(), b"picture bytes");
+            let attached = copy_attachments(&child.attachments_dir(), std::slice::from_ref(&picture), &mut |path| {
+                deletion_waits();
+                open_regular_file(path).map(|(file, _)| Box::new(file) as Box<dyn std::io::Read>)
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(&attached[0]).unwrap(), b"picture bytes");
+            drop(guard);
+
+            // In the other order, the parent's exclusive deletion excludes both public APIs.
+            parent
+                .delete_using(|path| {
+                    if path == root.join("app") {
+                        assert_eq!(child.add_references(std::slice::from_ref(&picture)).unwrap_err().code, ErrorCode::TimedOut);
+                        assert_eq!(child.add_attachments(std::slice::from_ref(&picture)).unwrap_err().code, ErrorCode::TimedOut);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert!(!app.exists(), "ordinary craft.json fixtures do not make the app undeletable");
+            assert_eq!(child.add_references(std::slice::from_ref(&picture)).unwrap_err().code, ErrorCode::FileChanged);
+            assert_eq!(child.add_attachments(std::slice::from_ref(&picture)).unwrap_err().code, ErrorCode::FileChanged);
+            assert!(!child.root.exists(), "a delayed picture write must not recreate the deleted child");
+        }
+    }
+
+    #[test]
+    fn an_unowned_lock_name_does_not_claim_an_app_but_lifecycle_records_still_do() {
+        let directory = tempfile::tempdir().unwrap();
+        let parent = Workspace::create(directory.path(), "Parent", "Build an app", TargetRef::None).unwrap();
+        let app_inbox = parent.app_dir().join("inbox");
+        std::fs::create_dir_all(&app_inbox).unwrap();
+        let foreign_lock = app_inbox.join(lifecycle::LOCK);
+        std::fs::write(&foreign_lock, b"the application's own lock").unwrap();
+        let child = Workspace::create_at(&parent.app_dir().join("child"), "Child", "Save my project", TargetRef::None, None).unwrap();
+        child.save().expect("an application lock name must not block a nested project save");
+        assert_eq!(std::fs::read(&foreign_lock).unwrap(), b"the application's own lock");
+        parent.clone().delete().expect("an application lock name must not block parent deletion");
+        assert!(!parent.app_dir().exists());
+
+        for record in [
+            br#"{"#.as_slice(),
+            br#"{"kind":"craft-anything-project-lifecycle","version":2,"generation":null,"created_ms":1,"app_in_root":false,"state":"active"}"#.as_slice(),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let parent = Workspace::create(directory.path(), "Parent", "Keep uncertain metadata", TargetRef::None).unwrap();
+            let app_inbox = parent.app_dir().join("inbox");
+            std::fs::create_dir_all(&app_inbox).unwrap();
+            std::fs::write(app_inbox.join(lifecycle::LOCK), b"").unwrap();
+            std::fs::write(app_inbox.join(lifecycle::RECORD), record).unwrap();
+            let before = std::fs::read(parent.inbox_dir().join(lifecycle::RECORD)).unwrap();
+            assert!(parent.clone().delete().is_err(), "an unrecognized lifecycle record must still block deletion");
+            assert_eq!(std::fs::read(app_inbox.join(lifecycle::RECORD)).unwrap(), record);
+            assert_eq!(std::fs::read(parent.inbox_dir().join(lifecycle::RECORD)).unwrap(), before);
+        }
     }
 
     #[test]
@@ -3042,16 +3329,47 @@ mod tests {
         run.set_person(|m| m.asset_budget_usd = 25.0).unwrap();
         let disk = Workspace::open(&run.root).unwrap().manifest;
         assert_eq!((disk.asset_budget_usd, disk.generate_assets), (25.0, true));
+
+        // In the other direction, a settings panel opened before a build's latest save must
+        // change only the requested choice, retaining its checks and resumable session.
+        run.manifest.status = Status::Checking;
+        run.manifest.note = "Checking the current build".into();
+        run.manifest.checks.push(CheckResult::new(CheckResult::BUILD, 1, true, "The current build works"));
+        run.manifest.agent_session = Some("current-build-session".into());
+        run.manifest.agent_session_by = Some("codex".into());
+        run.manifest.agent_session_deep = Some(false);
+        run.save().unwrap();
+        let mut expected = Workspace::open(&run.root).unwrap().manifest;
+        person.rename("Snake with tabs").unwrap();
+        expected.name = "Snake with tabs".into();
+        assert_eq!(Workspace::open(&run.root).unwrap().manifest, expected, "a stale rename must keep the latest build and session");
+        assert_eq!(person.manifest, expected);
+
+        run.manifest.status = Status::Ready;
+        run.manifest.agent_session = Some("completed-build-session".into());
+        run.manifest.checks.push(CheckResult::new(CheckResult::BUILD, 2, true, "The follow-up works"));
+        run.save().unwrap();
+        let mut expected = Workspace::open(&run.root).unwrap().manifest;
+        person.set_person(|m| m.builder = Some("Chosen builder".into())).unwrap();
+        expected.builder = Some("Chosen builder".into());
+        assert_eq!(Workspace::open(&run.root).unwrap().manifest, expected, "stale settings must keep the latest build and session");
+        assert_eq!(person.manifest, expected);
+
         // A check made while saving sees what the person saved since, and a refusal writes nothing.
         Workspace::open(&run.root).unwrap().set_person(|m| m.asset_budget_usd = 1.0).unwrap();
+        let before_refusal = run.manifest.clone();
+        let saved_before_refusal = std::fs::read(run.root.join(MANIFEST)).unwrap();
         let seen = std::cell::Cell::new(f64::NAN);
         let refused = run.try_set_person(|m| {
             seen.set(m.asset_budget_usd);
+            m.asset_budget_usd = 50.0;
+            m.name = "Refused name".into();
             Err(ToolError::invalid("refused"))
         });
         assert!(refused.is_err());
-        assert!(seen.get() < 25.0, "the check saw the old copy's budget: {}", seen.get());
-        assert!(Workspace::open(&run.root).unwrap().manifest.asset_budget_usd < 25.0, "nothing was written");
+        assert_eq!(seen.get(), 1.0, "the check must see the latest budget");
+        assert_eq!(run.manifest, before_refusal, "a refusal must not publish the proposed edit in memory");
+        assert_eq!(std::fs::read(run.root.join(MANIFEST)).unwrap(), saved_before_refusal, "a refusal must leave the saved manifest untouched");
         // With the project file unreadable there is nothing current to check against: no decision, no write.
         let unreadable = b"not a project file";
         std::fs::write(run.root.join(MANIFEST), unreadable).unwrap();
@@ -3066,7 +3384,8 @@ mod tests {
 
     /// #2881: a run holding an older copy doesn't write it over a project file it can't read (the
     /// person's fields in it aren't known), by `save` or by `set_person`; once the file reads
-    /// again the save goes through. A project with no file yet is still written.
+    /// again the save goes through. A vanished manifest isn't recreated by an old copy;
+    /// explicit creation still publishes a new project's first manifest.
     #[test]
     fn a_save_never_writes_over_a_project_file_it_cannot_read() {
         let d = tempfile::tempdir().unwrap();
@@ -3085,8 +3404,61 @@ mod tests {
         run.save().unwrap();
         assert_eq!(Workspace::open(&run.root).unwrap().manifest.note, "Building");
         std::fs::remove_file(run.root.join(MANIFEST)).unwrap();
-        run.save().unwrap();
-        assert!(Workspace::open(&run.root).is_ok(), "a missing file is written");
+        assert_eq!(run.save().unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(run.set_person(|_| called.set(true)).unwrap_err().code, ErrorCode::NotFound);
+        assert!(!called.get(), "a missing manifest cannot authorize an edit to the older copy");
+        assert!(!run.root.join(MANIFEST).exists(), "an old copy cannot recreate a vanished project file");
+
+        let fresh_root = d.path().join("new-project");
+        assert!(!fresh_root.exists());
+        let fresh = Workspace::create_at(&fresh_root, "New project", "x", TargetRef::None, None).unwrap();
+        assert_eq!(Workspace::open(&fresh.root).unwrap().manifest, fresh.manifest, "explicit creation publishes the first manifest");
+    }
+
+    #[test]
+    fn a_failed_person_edit_keeps_memory_and_external_manifest_changes() {
+        for fallible in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut ws = Workspace::create(dir.path(), "Original name", "Keep my settings", TargetRef::None).unwrap();
+            let before = ws.manifest.clone();
+            let path = ws.root.join(MANIFEST);
+            let mut other = Workspace::open(&ws.root).unwrap();
+            other.set_person(|manifest| manifest.builder = Some("The other window's builder".into())).unwrap();
+            let latest = other.manifest;
+            let latest_bytes = std::fs::read(&path).unwrap();
+            let mut replacement = latest.clone();
+            replacement.generation = Some(lifecycle::generation().unwrap());
+            let replacement_bytes = serde_json::to_vec_pretty(&replacement).unwrap();
+
+            let edit = |manifest: &mut Manifest| {
+                manifest.name = "Unsaved name".into();
+                manifest.builder = Some("Unsaved builder".into());
+                // Change the real file after the edit was prepared. The final guard must
+                // refuse this incarnation change on every platform, including privileged runners.
+                std::fs::write(&path, &replacement_bytes).unwrap();
+            };
+            let error = if fallible {
+                ws.try_set_person(|manifest| {
+                    edit(manifest);
+                    Ok(())
+                })
+            } else {
+                ws.set_person(edit)
+            }
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::FileChanged);
+            assert_eq!(std::fs::read(&path).unwrap(), replacement_bytes, "a failed edit must leave the replacement on disk unchanged");
+            assert_eq!(ws.manifest, before, "a failed edit must not publish unsaved values in memory");
+
+            // Once the original incarnation is restored, retry from its latest saved fields,
+            // not from the stale memory retained after the refusal.
+            std::fs::write(&path, latest_bytes).unwrap();
+            ws.rename("Saved name").unwrap();
+            let mut expected = latest;
+            expected.name = "Saved name".into();
+            assert_eq!(Workspace::open(&ws.root).unwrap().manifest, expected);
+            assert_eq!(ws.manifest, expected);
+        }
     }
 
     #[test]
@@ -3160,6 +3532,79 @@ mod tests {
         assert_eq!(a2.manifest.request, "Clone it");
         std::fs::create_dir(dir.path().join("junk")).unwrap();
         assert_eq!(Workspace::list(dir.path()).len(), 2, "folders without a manifest are skipped");
+    }
+
+    #[test]
+    fn automatic_creation_reuses_only_empty_terminal_shells() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Workspace::create(dir.path(), "Notes", "First project", TargetRef::None).unwrap();
+        let lock = same_file::Handle::from_path(first.inbox_dir().join(lifecycle::LOCK)).unwrap();
+        let mut previous = first.clone();
+        for _ in 0..3 {
+            previous.clone().delete().unwrap();
+            let next = Workspace::create(dir.path(), "Notes", "Next project", TargetRef::None).unwrap();
+            assert_eq!(next.root, first.root, "deleting an empty project frees its automatic name");
+            assert_ne!(next.manifest.generation, previous.manifest.generation);
+            assert_eq!(same_file::Handle::from_path(next.inbox_dir().join(lifecycle::LOCK)).unwrap(), lock);
+            assert_eq!(previous.save().unwrap_err().code, ErrorCode::FileChanged);
+            previous = next;
+        }
+        let personal = previous;
+        std::fs::write(personal.root.join("personal.txt"), b"keep my notes").unwrap();
+        personal.clone().delete().unwrap();
+        let incomplete = dir.path().join("notes-2");
+        std::fs::create_dir(&incomplete).unwrap();
+        let manifest = Manifest::new("Interrupted", "Not published", TargetRef::None).unwrap();
+        drop(ProjectGuard::prepare(&incomplete, &manifest).unwrap());
+        let record = std::fs::read(incomplete.join("inbox").join(lifecycle::RECORD)).unwrap();
+        let next = Workspace::create(dir.path(), "Notes", "Next project", TargetRef::None).unwrap();
+        assert!(next.root.ends_with("notes-3"));
+        assert_eq!(std::fs::read(personal.root.join("personal.txt")).unwrap(), b"keep my notes");
+        assert!(!personal.root.join(MANIFEST).exists() && !incomplete.join(MANIFEST).exists());
+        assert_eq!(std::fs::read(incomplete.join("inbox").join(lifecycle::RECORD)).unwrap(), record);
+    }
+
+    #[test]
+    fn folder_inspection_reports_a_busy_copy_destination_without_claiming_personal_inboxes() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = Manifest::new("Copy", "Not published yet", TargetRef::None).unwrap();
+        let reservation = ProjectGuard::prepare(dir.path(), &manifest).unwrap();
+        let record = std::fs::read(dir.path().join("inbox").join(lifecycle::RECORD)).unwrap();
+        assert_eq!(folder_state(dir.path()).unwrap_err().code, ErrorCode::TimedOut);
+        assert_eq!(clashes(dir.path(), ExistingFiles::Edit).unwrap_err().code, ErrorCode::TimedOut);
+        assert_eq!(std::fs::read(dir.path().join("inbox").join(lifecycle::RECORD)).unwrap(), record);
+        let ws = Workspace::publish(dir.path().to_path_buf(), manifest, reservation).unwrap();
+        assert_eq!(folder_state(dir.path()).unwrap(), FolderState::Project);
+        ws.delete().unwrap();
+        assert_eq!(folder_state(dir.path()).unwrap(), FolderState::Empty);
+        assert!(clashes(dir.path(), ExistingFiles::Edit).unwrap().is_empty());
+
+        let personal = tempfile::tempdir().unwrap();
+        std::fs::create_dir(personal.path().join("inbox")).unwrap();
+        let lock = craft_anything_platform::fs::open_lock_file(&personal.path().join("inbox").join(lifecycle::LOCK), true).unwrap();
+        lock.try_lock().unwrap();
+        assert!(matches!(folder_state(personal.path()).unwrap(), FolderState::HasFiles { .. }));
+        assert_eq!(clashes(personal.path(), ExistingFiles::Edit).unwrap(), ["inbox"]);
+        assert!(!personal.path().join("inbox").join(lifecycle::RECORD).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspecting_an_unknown_inbox_does_not_change_its_lock_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        let lock = inbox.join(lifecycle::LOCK);
+        std::fs::write(&lock, b"a personal file").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(folder_state(dir.path()).unwrap(), FolderState::HasFiles { .. }));
+        assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o644);
+        assert!(clashes(dir.path(), ExistingFiles::Edit).unwrap().contains(&"inbox"));
+        assert!(Workspace::create_at(dir.path(), "Refused", "Keep the existing inbox", TargetRef::None, Some(ExistingFiles::Edit)).is_err());
+        assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(std::fs::read(&lock).unwrap(), b"a personal file");
+        assert!(!inbox.join(lifecycle::RECORD).exists() && !dir.path().join(MANIFEST).exists());
     }
 
     #[test]
@@ -3293,6 +3738,37 @@ mod tests {
         assert!(err.message.contains("newer Craft Anything") && err.remediation.is_some());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn opening_a_project_refuses_a_named_pipe_manifest_without_waiting() {
+        use std::os::unix::fs::FileTypeExt as _;
+        use std::time::Duration;
+        const FIXTURE: &str = "CRAFT_TEST_OPEN_MANIFEST_FIFO_ROOT";
+        if let Some(root) = std::env::var_os(FIXTURE) {
+            let root = Path::new(&root);
+            let path = root.join(MANIFEST);
+            let original = root.join("original-craft.json");
+            std::fs::rename(&path, &original).unwrap();
+            let before = std::fs::read(&original).unwrap();
+            craft_anything_platform::Process::new("mkfifo").args([path.as_os_str()]).timeout(Duration::from_secs(2)).run_checked().unwrap();
+
+            assert_eq!(Workspace::open(root).unwrap_err().code, ErrorCode::BadInput);
+            assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_fifo());
+            assert_eq!(std::fs::read(&original).unwrap(), before);
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(directory.path(), "Project", "A website", TargetRef::None).unwrap();
+        craft_anything_platform::Process::new(std::env::current_exe().unwrap())
+            .args(["--exact", "workspace::tests::opening_a_project_refuses_a_named_pipe_manifest_without_waiting", "--test-threads=1"])
+            .env(FIXTURE, &ws.root)
+            .timeout(Duration::from_secs(5))
+            .stdout_cap(64 * 1024)
+            .stderr_cap(64 * 1024)
+            .run_checked()
+            .expect("opening a project must not block on a pipe replacing craft.json");
+    }
+
     #[test]
     fn broken_versions_are_unreadable_not_crashes() {
         for bad in [r#"{"version": "one"}"#, r#"{"version": -1}"#, r#"{"version": 5000000000}"#, "[1, 2]", "", "{"] {
@@ -3349,6 +3825,32 @@ mod tests {
     }
 
     #[test]
+    fn an_activation_failure_keeps_the_project_inspectable_and_explains_recovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let manifest = Manifest::new("Interrupted", "Keep this project", TargetRef::None).unwrap();
+        let guard = ProjectGuard::prepare(root, &manifest).unwrap();
+        let record = root.join("inbox").join(lifecycle::RECORD);
+        let prepared = std::fs::read(&record).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+
+        let error = Workspace::publish(root.to_path_buf(), manifest, guard).unwrap_err();
+        assert!(error.remediation.as_deref().is_some_and(|guide| guide.contains("delete")), "the failed creator must explain recovery: {error:?}");
+        let published = std::fs::read(root.join(MANIFEST)).unwrap();
+        let retry = Workspace::create_at(root, "Retry", "Try again", TargetRef::None, None).unwrap_err();
+        assert!(retry.remediation.as_deref().is_some_and(|guide| guide.contains("delete")), "a later retry must explain recovery too: {retry:?}");
+        assert_eq!(std::fs::read(root.join(MANIFEST)).unwrap(), published, "retrying does not overwrite the incomplete project");
+
+        std::fs::remove_dir(&record).unwrap();
+        std::fs::write(&record, prepared).unwrap();
+        let unfinished = Workspace::open(root).unwrap();
+        assert!(unfinished.save().is_err(), "the readable manifest must not bypass Preparing");
+        unfinished.delete().unwrap();
+        Workspace::create_at(root, "Recovered", "Use the same folder", TargetRef::None, None).unwrap().save().unwrap();
+    }
+
+    #[test]
     fn a_folder_with_files_says_what_they_are_and_keeps_them() {
         let d = tempfile::tempdir().unwrap();
         let mine = |name: &str| {
@@ -3385,15 +3887,15 @@ mod tests {
         let checks = d.path().join("checks-here");
         std::fs::create_dir_all(checks.join("checks")).unwrap();
         for how in [ExistingFiles::Edit, ExistingFiles::StartFrom] {
-            assert_eq!(clashes(&checks, how), ["checks"]);
+            assert_eq!(clashes(&checks, how).unwrap(), ["checks"]);
             let e = Workspace::create_at(&checks, "x", "x", TargetRef::None, Some(how)).unwrap_err();
             assert!(e.message.contains("checks"), "{}", e.message);
         }
         // Their own app/ is only in the way when the app would be built in app/.
         let app = d.path().join("app-here");
         std::fs::create_dir_all(app.join("app")).unwrap();
-        assert_eq!(clashes(&app, ExistingFiles::StartFrom), ["app"]);
-        assert!(clashes(&app, ExistingFiles::Edit).is_empty());
+        assert_eq!(clashes(&app, ExistingFiles::StartFrom).unwrap(), ["app"]);
+        assert!(clashes(&app, ExistingFiles::Edit).unwrap().is_empty());
         assert!(Workspace::create_at(&app, "x", "x", TargetRef::None, Some(ExistingFiles::Edit)).is_ok());
         assert!(!checks.join(MANIFEST).exists());
         let locked = d.path().join("their-lock");
@@ -3401,7 +3903,7 @@ mod tests {
         let lock = locked.join(crate::feed::FEED_LOCK);
         std::fs::write(&lock, b"Their existing file").unwrap();
         for how in [ExistingFiles::Edit, ExistingFiles::StartFrom] {
-            assert_eq!(clashes(&locked, how), ["inbox"]);
+            assert_eq!(clashes(&locked, how).unwrap(), ["inbox"]);
             let error = Workspace::create_at(&locked, "x", "x", TargetRef::None, Some(how)).unwrap_err();
             assert!(error.message.contains("inbox"));
             assert_eq!(std::fs::read(&lock).unwrap(), b"Their existing file");
@@ -3641,12 +4143,16 @@ mod tests {
         // Its own version on disk still saves (a file it can't read is never written over, #2881).
         std::fs::write(ws.root.join(MANIFEST), &current).unwrap();
         ws.save().unwrap();
+        // Malformed bytes are also preserved; losing the manifest is not authority to recreate it.
+        std::fs::write(ws.root.join(MANIFEST), b"not json").unwrap();
+        assert!(ws.save().is_err(), "an unreadable manifest does not authorize replacing the project");
+        assert_eq!(std::fs::read(ws.root.join(MANIFEST)).unwrap(), b"not json");
     }
 
     /// #469: a saved session is only for the agent that saved it.
     #[test]
     fn a_session_is_only_for_the_agent_that_saved_it() {
-        let mut m = Manifest::new("x", "A thing", TargetRef::None);
+        let mut m = Manifest::new("x", "A thing", TargetRef::None).unwrap();
         assert_eq!(m.agent_session_for("codex"), None);
         m.agent_session = Some("s1".into());
         assert_eq!(m.agent_session_for("codex"), Some("s1"), "one saved before the agent was kept counts");
@@ -3718,7 +4224,9 @@ mod tests {
         assert!(!copy.root.join(crate::feed::FEED_LOCK).exists(), "a copy does not share the original's feed lock");
 
         ws.delete().unwrap();
-        assert!(!d.path().join("snake").exists(), "a project of its own goes with its folder");
+        assert!(!d.path().join("snake").join(MANIFEST).exists(), "the deleted project is no longer listed");
+        assert!(d.path().join("snake/inbox").join(lifecycle::LOCK).is_file(), "the terminal shell keeps the coordination inode");
+        assert!(!d.path().join("snake/app").exists(), "generated files are removed");
 
         // An app edited in place: Craft Anything's records go, the person's files stay.
         let mine = d.path().join("mine");
@@ -3744,8 +4252,13 @@ mod tests {
         ws.delete().unwrap();
         assert_eq!(std::fs::read_to_string(mine.join("index.html")).unwrap(), "<p>hi</p>");
         assert_eq!(std::fs::read(mine.join("feed.lock")).unwrap(), personal_lock, "ordinary deletion preserves the app's root lock");
-        assert!(!mine.join(MANIFEST).exists() && !mine.join("inbox").exists() && !mine.join(AGENT_SESSION_FILE).exists());
+        assert!(!mine.join(MANIFEST).exists() && !mine.join(AGENT_SESSION_FILE).exists());
+        assert!(mine.join("inbox").join(lifecycle::LOCK).is_file() && mine.join("inbox").join(lifecycle::RECORD).is_file());
         assert!(!mine.join(crate::feed::FEED_LOCK).exists(), "an ordinary delete removes the owned lock record");
+        assert!(clashes(&mine, ExistingFiles::Edit).unwrap().is_empty(), "a verified terminal reservation is reusable, not a personal-file clash");
+        let reused = Workspace::create_at(&mine, "Next site", "Keep the personal app", TargetRef::None, Some(ExistingFiles::Edit)).unwrap();
+        assert!(reused.manifest.app_in_root);
+        assert_eq!(std::fs::read(mine.join("feed.lock")).unwrap(), personal_lock);
     }
 
     /// A `craft.lock` a person already had at the project root is their app file, not our lock:
@@ -3753,6 +4266,8 @@ mod tests {
     /// folder (and its permissions) alone.
     #[test]
     fn a_legacy_root_craft_lock_is_the_persons_file() {
+        use std::collections::BTreeSet;
+
         fn file(root: &Path) {
             std::fs::write(root.join("craft.lock"), b"the person's file").unwrap();
         }
@@ -3800,9 +4315,18 @@ mod tests {
             assert!(copy.root.join(MANIFEST_LOCK).is_file(), "{name}: the copy has its own lock");
             check(&root);
 
+            let stale = ws.clone();
             ws.delete().unwrap();
             check(&root);
-            assert!(!root.join(MANIFEST).exists() && !root.join("inbox").exists(), "{name}: the records are gone");
+            assert!(!root.join(MANIFEST).exists(), "{name}: the manifest is gone");
+            let entries = std::fs::read_dir(root.join("inbox")).unwrap().map(|entry| entry.unwrap().file_name()).collect::<BTreeSet<_>>();
+            let expected = [lifecycle::LOCK, lifecycle::RECORD].map(std::ffi::OsString::from).into_iter().collect::<BTreeSet<_>>();
+            assert_eq!(entries, expected, "{name}: only terminal coordination records remain, without the save lock or request payloads");
+            // This also validates the terminal state and removal of every other owned record.
+            let terminal = ProjectGuard::terminal_shell(&root).unwrap();
+            drop(terminal);
+            assert_eq!(stale.save().unwrap_err().code, ErrorCode::NotFound, "{name}: a deleted owner cannot recreate its manifest");
+            assert!(!root.join(MANIFEST).exists(), "{name}: the refused stale save leaves the manifest absent");
         }
     }
 

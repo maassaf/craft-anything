@@ -265,6 +265,8 @@ pub struct Ctx<'a> {
     pub cancel: CancelToken,
     pub progress: &'a ProgressFn,
     pub caller: Caller,
+    /// The original identity for a confirmed `project_delete`, when the caller captured one.
+    pub expected_project: Option<&'a crate::workspace::ProjectIdentity>,
 }
 
 impl Ctx<'_> {

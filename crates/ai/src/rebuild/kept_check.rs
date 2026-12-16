@@ -49,7 +49,7 @@ impl Worker {
         // A running build can outlive another window's language choice. The key and the
         // checks must read the same saved choice, without discarding this run's other state.
         let mut current = ws.clone();
-        current.manifest.website_language = Workspace::open(&ws.root)?.manifest.website_language;
+        current.manifest.website_language = ws.identity()?.workspace()?.manifest.website_language;
         let ws = &current;
         let extra = {
             let session = self.engine.session();

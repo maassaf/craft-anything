@@ -524,11 +524,35 @@ pub enum AgentEvent {
 /// A chat with the agent about the current session.
 pub trait Conversation: Send {
     fn send(&mut self, text: &str);
+    /// Submit a prompt only once, reporting a local refusal before the adapter owns it.
+    /// Adapters that can refuse locally override this. Event-only callers can keep using
+    /// `send`; ownership-sensitive callers use this result as well as the later turn events.
+    /// A local refusal is returned without queueing an error or turn-complete event.
+    fn try_send(&mut self, text: &str) -> Result<(), ToolError> {
+        self.send(text);
+        Ok(())
+    }
+    /// Checked submission with cancellation from the owning build. Native adapters keep this
+    /// token during their local preflight, before a message can be accepted.
+    fn try_send_until(&mut self, text: &str, cancel: &CancelToken) -> Result<(), ToolError> {
+        cancel.check()?;
+        self.try_send(text)
+    }
     /// Retry an interrupted turn. Stateless adapters resend `text`; a conversation that keeps
     /// its own history can continue it without appending the user's message again.
     fn retry(&mut self, text: &str) {
         let prompt = if self.session_id().is_some() { failure::CONTINUE_TURN } else { text };
         self.send(prompt);
+    }
+    /// The checked form of `retry`, with the same acceptance boundary as `try_send`.
+    fn try_retry(&mut self, text: &str) -> Result<(), ToolError> {
+        let prompt = if self.session_id().is_some() { failure::CONTINUE_TURN } else { text };
+        self.try_send(prompt)
+    }
+    /// The cancellation-aware checked retry; history-aware adapters keep their own retry path.
+    fn try_retry_until(&mut self, text: &str, cancel: &CancelToken) -> Result<(), ToolError> {
+        cancel.check()?;
+        self.try_retry(text)
     }
     /// Craft Anything sends the failed request again after `wait`. The live data shows that while the
     /// value is kept.
@@ -634,6 +658,21 @@ pub fn tools() -> Vec<craft_anything_engine::ToolSpec> {
     v.extend(model_tools::specs());
     v.extend(model_options::specs());
     v
+}
+
+/// The mode and project state for one API builder conversation.
+pub struct BuilderOptions {
+    pub beginner: bool,
+    /// Keep and resume the conversation in this file, only in the same mode.
+    pub transcript: Option<PathBuf>,
+    /// The run's explicit mode; a tool starting a build may already hold the session.
+    pub deep: bool,
+    /// The build's notes folder, read between tool steps.
+    pub notes: Option<PathBuf>,
+    /// The original project generation that owns the transcript and notes.
+    pub project_identity: Option<craft_anything_engine::workspace::ProjectIdentity>,
+    /// The build's hold on its spending limit, when billed to an API key.
+    pub spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
 }
 
 /// Entry point for the UI and CLI.
@@ -1480,22 +1519,17 @@ impl AiHub {
     /// A builder conversation on an API backend: our agent loop with the Build toolset (files and
     /// commands in the project) enabled from the start, and room for a long build. In Deep mode
     /// every toolset is enabled, so it can look inside the original with all of them.
-    /// `transcript`: where the conversation is kept, and resumed from when it's there in this
-    /// mode. `deep` is the run's mode, given by the caller: a tool that starts a build holds the
-    /// session (#1102). `notes`: the build's notes folder, read between tool steps. `spend_gate`:
-    /// the build's hold on its spending limit, for a builder billed to an API key (R5.3).
-    pub fn start_builder(
-        &self,
-        entry: &BackendEntry,
-        beginner: bool,
-        transcript: Option<PathBuf>,
-        deep: bool,
-        notes: Option<PathBuf>,
-        spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
-    ) -> Result<ApiConversation, ToolError> {
+    /// The caller supplies the mode and the original project's state together in `options`.
+    pub fn start_builder(&self, entry: &BackendEntry, options: BuilderOptions) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
+        let BuilderOptions { beginner, transcript, deep, notes, project_identity, spend_gate } = options;
         let toolsets = if deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
-        self.start_loop(entry, &toolsets, LoopConfig { beginner, transcript, deep, lean_for_local: true, notes, spend_gate, ..LoopConfig::default() })
+        let project = project_identity.as_ref().map(|identity| identity.root().to_path_buf());
+        self.start_loop(
+            entry,
+            &toolsets,
+            LoopConfig { beginner, transcript, project, project_identity, deep, lean_for_local: true, notes, spend_gate, ..LoopConfig::default() },
+        )
     }
 
     /// Start the asset extractor: our agent loop with the Build tools and the game archive tools,
@@ -1505,10 +1539,12 @@ impl AiHub {
         entry: &BackendEntry,
         beginner: bool,
         transcript: Option<PathBuf>,
+        project_identity: Option<craft_anything_engine::workspace::ProjectIdentity>,
         spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
     ) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
-        let cfg = LoopConfig { beginner, transcript, deep: true, spend_gate, ..LoopConfig::default() };
+        let project = project_identity.as_ref().map(|identity| identity.root().to_path_buf());
+        let cfg = LoopConfig { beginner, transcript, project, project_identity, deep: true, spend_gate, ..LoopConfig::default() };
         self.start_loop(entry, &[Toolset::Core, Toolset::Build, Toolset::Formats], cfg)
     }
 

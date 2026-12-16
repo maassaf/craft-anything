@@ -194,6 +194,13 @@ pub struct LoadedFeed {
     items: Vec<FeedItem>,
     not_loaded: Option<ToolError>,
     damaged: Option<Vec<u8>>,
+    identity: Option<crate::workspace::ProjectIdentity>,
+}
+
+impl LoadedFeed {
+    pub fn identity(&self) -> Result<&crate::workspace::ProjectIdentity, ToolError> {
+        self.identity.as_ref().ok_or_else(crate::workspace::lifecycle::changed)
+    }
 }
 
 impl Deref for LoadedFeed {
@@ -261,9 +268,14 @@ pub fn for_display(ws: &Workspace) -> Vec<FeedItem> {
 /// Read the same delivery projection with client-specific display wording. CLI and MCP use
 /// the English default; the UI translates these notices without changing stored feed data.
 pub fn for_display_with(ws: &Workspace, notice: impl FnMut(DeliveryNotice<'_>) -> String) -> Vec<FeedItem> {
+    if let Err(error) = ws.identity().and_then(|identity| identity.check_read(&ws.root)) {
+        return blocked_read(ws, error).items;
+    }
     let mut items = load(ws);
-    project_deliveries_with(&ws.root, &mut items, notice);
-    items
+    match project_deliveries_for(ws, &mut items, notice).and_then(|()| ws.identity().and_then(|identity| identity.check_read(&ws.root))) {
+        Ok(()) => items,
+        Err(error) => blocked_read(ws, error).items,
+    }
 }
 
 /// Transient delivery wording, kept separate from the person's question and reply so clients
@@ -292,8 +304,28 @@ pub fn project_deliveries(root: &Path, items: &mut Vec<FeedItem>) {
 
 /// Delivery projection with translated display-only notices, using the same publication
 /// evidence and waiting-request decisions as the English default.
-pub fn project_deliveries_with(root: &Path, items: &mut Vec<FeedItem>, mut notice: impl FnMut(DeliveryNotice<'_>) -> String) {
+pub fn project_deliveries_with(root: &Path, items: &mut Vec<FeedItem>, notice: impl FnMut(DeliveryNotice<'_>) -> String) {
     let inbox = Inbox::new(root.join("inbox"));
+    project_deliveries_from_inbox(&inbox, items, notice);
+}
+
+/// Project a live conversation using the workspace captured when its run began. A display
+/// alias may disappear or point elsewhere without rebinding this read to another project.
+/// If the captured project changes during the read, leave the caller's items unchanged.
+/// Like the path-based projection, this filesystem work belongs on a worker.
+pub fn project_deliveries_for(ws: &Workspace, items: &mut Vec<FeedItem>, notice: impl FnMut(DeliveryNotice<'_>) -> String) -> Result<(), ToolError> {
+    let project = ws.identity()?.workspace()?;
+    let identity = project.identity()?;
+    identity.check_read(&project.root)?;
+    let inbox = Inbox::for_project(&project, project.inbox_dir());
+    let mut projected = items.clone();
+    project_deliveries_from_inbox(&inbox, &mut projected, notice);
+    identity.check_read(&project.root)?;
+    *items = projected;
+    Ok(())
+}
+
+fn project_deliveries_from_inbox(inbox: &Inbox, items: &mut Vec<FeedItem>, mut notice: impl FnMut(DeliveryNotice<'_>) -> String) {
     let mut notices = Vec::new();
     let mut withdrawn_rows = Vec::new();
     for (index, item) in items.iter_mut().enumerate() {
@@ -341,6 +373,38 @@ pub fn project_deliveries_with(root: &Path, items: &mut Vec<FeedItem>, mut notic
 /// Load a conversation for later edits. A read failure stays read-only until the project is
 /// loaded again. Readable damaged bytes are retained for the required backup before saving.
 pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
+    if let Err(error) = ws.identity().and_then(|identity| identity.check_read(&ws.root)) {
+        return blocked_read(ws, error);
+    }
+    let loaded = read_feed(ws);
+    match ws.identity().and_then(|identity| identity.check_read(&ws.root)) {
+        Ok(()) => loaded,
+        Err(error) => blocked_read(ws, error),
+    }
+}
+
+fn blocked_read(ws: &Workspace, error: ToolError) -> LoadedFeed {
+    LoadedFeed {
+        items: vec![
+            FeedItem::User(UserItem::new(ws.manifest.request.clone(), Vec::new())),
+            FeedItem::Error { message: error.message.clone(), remediation: error.remediation.clone(), log: None },
+        ],
+        not_loaded: Some(error),
+        damaged: None,
+        identity: ws.identity().ok().cloned(),
+    }
+}
+
+/// Load while an answer or another compound operation already owns the lifecycle reservation.
+pub fn load_for_write_reserved(ws: &Workspace, guard: &crate::workspace::ProjectGuard) -> LoadedFeed {
+    match ws.identity().and_then(|identity| guard.check(identity)) {
+        Ok(()) => read_feed(ws),
+        Err(error) => blocked_read(ws, error),
+    }
+}
+
+fn read_feed(ws: &Workspace) -> LoadedFeed {
+    let identity = ws.identity().ok().cloned();
     let loaded = read_previous(&ws.root.join(FEED_FILE)).and_then(|previous| match previous {
         None => Ok((history(ws), None)),
         Some(bytes) => match decode(&bytes)? {
@@ -376,7 +440,7 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
                     log: None,
                 },
             );
-            return LoadedFeed { items, not_loaded: Some(error), damaged: None };
+            return LoadedFeed { items, not_loaded: Some(error), damaged: None, identity };
         }
     };
     // Nothing is streaming any more after a restart.
@@ -392,7 +456,7 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
         answer: None,
         submission: None,
     }));
-    LoadedFeed { items: feed, not_loaded: None, damaged }
+    LoadedFeed { items: feed, not_loaded: None, damaged, identity }
 }
 
 /// Check cards saved before checks were numbered take their number from the manifest's record of
@@ -435,12 +499,13 @@ pub fn save(root: &Path, feed: &mut LoadedFeed) -> Result<(), ToolError> {
 /// feed uses this; [`save`] starts from the caller's snapshot. When no feed file exists yet, it
 /// starts from the conversation rebuilt from the project, so the manifest history is kept.
 pub fn append(ws: &Workspace, item: FeedItem) -> Result<(), ToolError> {
-    if !ws.root.is_dir() {
-        return Err(ToolError::new(ErrorCode::FileError, "The project's folder isn't available, so its conversation wasn't saved."));
-    }
+    let project = ws.reserve()?;
     // The rebuilt history is only the fallback for a project with no feed file yet. Under the
     // lock an existing feed always wins, so a save that landed meanwhile is never overwritten.
-    let fallback = load_for_write(ws).items;
+    let fallback = load_for_write_reserved(ws, &project);
+    if let Some(error) = fallback.not_loaded {
+        return Err(error);
+    }
     let _guard = lock_feed(&ws.root)?;
     let path = ws.root.join(FEED_FILE);
     let mut items = match read_previous(&path)? {
@@ -451,7 +516,7 @@ pub fn append(ws: &Workspace, item: FeedItem) -> Result<(), ToolError> {
                     .with_remediation("Reopen the project to read the current conversation. Nothing was written."));
             }
         },
-        None => fallback,
+        None => fallback.items,
     };
     items.push(item);
     let saved = Saved { version: FEED_VERSION, items };
@@ -489,9 +554,22 @@ fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result
     if let Some(error) = &feed.not_loaded {
         return Err(error.clone());
     }
-    if !root.is_dir() {
-        return Err(ToolError::new(ErrorCode::FileError, "The project's folder isn't available, so its conversation wasn't saved."));
+    feed.identity()?.check_directory(root)?;
+    let guard = feed.identity()?.reserve()?;
+    save_reserved_with_limit(root, feed, max_bytes, &guard)
+}
+
+/// Persist under the caller's lifecycle reservation without acquiring it again.
+pub fn save_reserved(root: &Path, feed: &mut LoadedFeed, guard: &crate::workspace::ProjectGuard) -> Result<(), ToolError> {
+    save_reserved_with_limit(root, feed, MAX_FEED_BYTES, guard)
+}
+
+fn save_reserved_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64, project: &crate::workspace::ProjectGuard) -> Result<(), ToolError> {
+    if let Some(error) = &feed.not_loaded {
+        return Err(error.clone());
     }
+    feed.identity()?.check_directory(root)?;
+    project.check(feed.identity()?)?;
     // This stable file is never removed by saving. A submitter already owns its request lock;
     // nothing inside this guard may acquire a request lock (request → feed, never the reverse).
     let _guard = lock_feed(root)?;
@@ -609,23 +687,30 @@ fn keep_damaged(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), ToolError>
 /// question, taken before it was answered: one the saved conversation doesn't have yet (posted
 /// from outside a run) is added with its answer, rather than lost once it stops waiting (#176).
 pub fn record_answer(ws: &Workspace, request: &Request, shown: &str) -> Result<(), ToolError> {
-    let mut feed = load_for_write(ws);
+    let guard = ws.reserve()?;
+    let mut feed = load_for_write_reserved(ws, &guard);
     if !feed.iter().any(|i| matches!(i, FeedItem::Ask { request: r, .. } if r.id == request.id)) {
         feed.push(FeedItem::Ask { request: request.clone(), answer: None, submission: None });
     }
     answered(&mut feed, &request.id, shown);
-    save(&ws.root, &mut feed)
+    save_reserved(&ws.root, &mut feed, &guard)
 }
 
 /// Persist the exact reply while the inbox owns its request lock. Failure is returned before
 /// answer publication, so the waiting agent cannot consume words that were never saved.
-pub(crate) fn record_submission(ws: &Workspace, request: &Request, shown: &str, submission: &str) -> Result<(), ToolError> {
-    let mut feed = load_for_write(ws);
+pub(crate) fn record_submission(
+    ws: &Workspace,
+    request: &Request,
+    shown: &str,
+    submission: &str,
+    guard: &crate::workspace::ProjectGuard,
+) -> Result<(), ToolError> {
+    let mut feed = load_for_write_reserved(ws, guard);
     if !feed.iter().any(|item| matches!(item, FeedItem::Ask { request: current, .. } if current.id == request.id)) {
         feed.push(FeedItem::Ask { request: request.clone(), answer: None, submission: None });
     }
     submitted(&mut feed, &request.id, shown, submission);
-    save(&ws.root, &mut feed)
+    save_reserved(&ws.root, &mut feed, guard)
 }
 
 /// Take the project's feed lock, creating the reserved inbox first. The returned file holds the
@@ -685,7 +770,10 @@ mod tests {
 
     // Existing format fixtures seed a writable value directly. Production writers retain load state.
     fn save(root: &Path, items: &[FeedItem]) -> Result<(), ToolError> {
-        super::save(root, &mut LoadedFeed { items: items.to_vec(), not_loaded: None, damaged: None })
+        super::save(
+            root,
+            &mut LoadedFeed { items: items.to_vec(), not_loaded: None, damaged: None, identity: Some(Workspace::open(root)?.identity()?.clone()) },
+        )
     }
 
     /// A notice appended while a live run's feed snapshot is open in memory is kept in the file
@@ -747,6 +835,21 @@ mod tests {
     }
 
     #[test]
+    fn a_late_approval_notice_does_not_revive_a_deleted_project() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Old", "Keep the conversation", TargetRef::None).unwrap();
+        ws.clone().delete().unwrap();
+        note_approval_not_saved(&ws, &ToolError::new(ErrorCode::TimedOut, "busy"));
+        assert!(!ws.root.join(FEED_FILE).exists());
+        assert!(!ws.root.join(FEED_LOCK).exists());
+        let replacement = Workspace::create_at(&ws.root, "New", "A different conversation", TargetRef::None, None).unwrap();
+        note_approval_not_saved(&replacement, &ToolError::new(ErrorCode::TimedOut, "busy"));
+        let saved = std::fs::read(replacement.root.join(FEED_FILE)).unwrap();
+        note_approval_not_saved(&ws, &ToolError::new(ErrorCode::TimedOut, "old notice"));
+        assert_eq!(std::fs::read(replacement.root.join(FEED_FILE)).unwrap(), saved);
+    }
+
+    #[test]
     fn a_failed_new_retry_does_not_block_a_stale_runs_later_events() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "x", "Keep the conversation", TargetRef::None).unwrap();
@@ -754,8 +857,8 @@ mod tests {
         let id = inbox.post(RequestKind::Question, "Which colour?", "", Vec::new(), true, None).unwrap();
         let answer = |text: &str| crate::inbox::Answer { text: Some(text.into()), ..Default::default() };
         let stage_saved = |text: &str| {
-            inbox.answer_with(&id, &answer(text), text, |request, submission| {
-                record_submission(&ws, request, text, submission)?;
+            inbox.answer_with(&id, &answer(text), text, |request, submission, guard| {
+                record_submission(&ws, request, text, submission, guard.unwrap())?;
                 Err(ToolError::invalid("Publication was interrupted."))
             })
         };
@@ -764,7 +867,7 @@ mod tests {
         assert!(stage_saved("Green").is_err());
         let saved_reply = load(&ws).into_iter().find(|item| matches!(item, FeedItem::Ask { request, .. } if request.id == id)).unwrap();
         assert!(matches!(&saved_reply, FeedItem::Ask { answer: Some(shown), .. } if shown == "Green"));
-        assert!(inbox.answer_with(&id, &answer("Red"), "Red", |_, _| Err(ToolError::invalid("The new reply could not be saved."))).is_err());
+        assert!(inbox.answer_with(&id, &answer("Red"), "Red", |_, _, _| Err(ToolError::invalid("The new reply could not be saved."))).is_err());
 
         let event = FeedItem::Agent { text: "The run continued while the retry was pending.".into(), streaming: false };
         live.push(event.clone());
@@ -794,8 +897,8 @@ mod tests {
         let answer = crate::inbox::Answer { text: Some(shown.into()), ..Default::default() };
         assert!(
             inbox
-                .answer_with(&id, &answer, shown, |request, submission| {
-                    record_submission(&ws, request, shown, submission)?;
+                .answer_with(&id, &answer, shown, |request, submission, guard| {
+                    record_submission(&ws, request, shown, submission, guard.unwrap())?;
                     Err(ToolError::invalid("Publication was interrupted."))
                 })
                 .is_err()
@@ -826,6 +929,79 @@ mod tests {
                 assert_eq!(std::fs::read(ws.inbox_dir().join(format!("{id}.delivery.json"))).unwrap(), b"malformed receipt");
             }
             assert!(translated.iter().any(|item| matches!(item, FeedItem::Ask { request, answer: None, .. } if request.id == id)));
+        }
+    }
+
+    #[test]
+    fn a_live_delivery_projection_never_reads_a_replacement_project() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "x", "Keep the original conversation", TargetRef::None).unwrap();
+        let mut items = load(&ws);
+        let before = items.clone();
+        Workspace::open(&ws.root).unwrap().delete().unwrap();
+        let replacement = Workspace::create(d.path(), "x", "Replacement conversation", TargetRef::None).unwrap();
+        Inbox::for_project(&replacement, replacement.inbox_dir()).post(RequestKind::Question, "Replacement question", "", Vec::new(), true, None).unwrap();
+
+        assert!(project_deliveries_for(&ws, &mut items, |notice| notice.english()).is_err());
+        assert_eq!(items, before, "an old live feed must not acquire the replacement's questions");
+    }
+
+    #[test]
+    fn a_project_replaced_during_delivery_projection_keeps_the_original_items() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "x", "Keep the original reply", TargetRef::None).unwrap();
+        let inbox = Inbox::for_project(&ws, ws.inbox_dir());
+        let id = inbox.post(RequestKind::Question, "Original question", "", Vec::new(), true, None).unwrap();
+        let answer = crate::inbox::Answer { text: Some("Original reply".into()), ..Default::default() };
+        assert!(
+            inbox
+                .answer_with(&id, &answer, "Original reply", |request, submission, guard| {
+                    record_submission(&ws, request, "Original reply", submission, guard.unwrap())?;
+                    Err(ToolError::invalid("Publication was interrupted."))
+                })
+                .is_err()
+        );
+        let mut items = load(&ws);
+        let before = items.clone();
+        let mut replaced = false;
+        let projected = project_deliveries_for(&ws, &mut items, |notice| {
+            if !replaced {
+                replaced = true;
+                Workspace::open(&ws.root).unwrap().delete().unwrap();
+                let replacement = Workspace::create(d.path(), "x", "Replacement conversation", TargetRef::None).unwrap();
+                Inbox::for_project(&replacement, replacement.inbox_dir())
+                    .post(RequestKind::Question, "Replacement question", "", Vec::new(), true, None)
+                    .unwrap();
+            }
+            notice.english()
+        });
+        assert!(replaced, "the project changed after reading the original staged reply");
+        assert!(projected.is_err());
+        assert_eq!(items, before, "a failed projection must not partly rewrite the live feed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_delivery_projection_follows_its_owner_after_an_alias_changes_or_disappears() {
+        let d = tempfile::tempdir().unwrap();
+        let original = Workspace::create(d.path(), "original", "Original conversation", TargetRef::None).unwrap();
+        let replacement = Workspace::create(d.path(), "replacement", "Replacement conversation", TargetRef::None).unwrap();
+        let original_question =
+            Inbox::for_project(&original, original.inbox_dir()).post(RequestKind::Question, "Original question", "", Vec::new(), true, None).unwrap();
+        Inbox::for_project(&replacement, replacement.inbox_dir()).post(RequestKind::Question, "Replacement question", "", Vec::new(), true, None).unwrap();
+        let alias = d.path().join("selected");
+        std::os::unix::fs::symlink(&original.root, &alias).unwrap();
+        let selected = Workspace::open(&alias).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+
+        for retargeted in [false, true] {
+            if retargeted {
+                std::os::unix::fs::symlink(&replacement.root, &alias).unwrap();
+            }
+            let mut items = Vec::new();
+            project_deliveries_for(&selected, &mut items, |notice| notice.english()).unwrap();
+            assert!(items.iter().any(|item| matches!(item, FeedItem::Ask { request, .. } if request.id == original_question)));
+            assert!(!items.iter().any(|item| matches!(item, FeedItem::Ask { request, .. } if request.title == "Replacement question")));
         }
     }
 

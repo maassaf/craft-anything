@@ -48,7 +48,7 @@ fn load_path_checks_actual_bytes_when_metadata_reports_zero() {
 #[test]
 fn prefix_reader_checks_eof_before_hashing_zero_size_metadata() {
     let mut session = craft_anything_engine::testing::session();
-    let ctx = Ctx { tool: "test", session: &mut session, cancel: CancelToken::default(), progress: &|_| {}, caller: Caller::Cli };
+    let ctx = Ctx { tool: "test", session: &mut session, cancel: CancelToken::default(), progress: &|_| {}, caller: Caller::Cli, expected_project: None };
     for cap in [1, 0] {
         let prefix = static_input::load_prefix(&ctx, Some("/proc/self/stat"), cap).unwrap();
         assert_eq!(prefix.bytes.len(), cap as usize);
@@ -84,7 +84,7 @@ fn load_path_refuses_a_non_regular_file() {
 #[test]
 fn prefix_reader_refuses_a_non_regular_file() {
     let mut session = craft_anything_engine::testing::session();
-    let ctx = Ctx { tool: "test", session: &mut session, cancel: CancelToken::default(), progress: &|_| {}, caller: Caller::Cli };
+    let ctx = Ctx { tool: "test", session: &mut session, cancel: CancelToken::default(), progress: &|_| {}, caller: Caller::Cli, expected_project: None };
     let result = static_input::load_prefix(&ctx, Some("/dev/null"), 16);
     assert!(result.is_err(), "a character device was accepted as a prefix input");
     assert_eq!(result.unwrap_err().code, ErrorCode::BadInput);
@@ -125,7 +125,7 @@ fn regular_file_symlinks_and_prefix_reads_keep_working() {
     assert_eq!(&*static_input::load_path(link_name, 5).unwrap().bytes, b"hello");
     assert_eq!(&*Target::load(&link).unwrap().bytes, b"hello");
     let mut session = craft_anything_engine::testing::session();
-    let ctx = Ctx { tool: "test", session: &mut session, cancel: CancelToken::default(), progress: &|_| {}, caller: Caller::Cli };
+    let ctx = Ctx { tool: "test", session: &mut session, cancel: CancelToken::default(), progress: &|_| {}, caller: Caller::Cli, expected_project: None };
     let prefix = static_input::load_prefix(&ctx, Some(link_name), 3).unwrap();
     assert_eq!(prefix.bytes, b"hel");
     assert_eq!(prefix.file_size, 5);

@@ -103,11 +103,11 @@ pub fn specs() -> Vec<ToolSpec> {
 }
 
 pub(crate) fn inbox(ctx: &Ctx<'_>) -> Option<Inbox> {
-    ctx.session.ext.get::<InboxDir>().map(|d| Inbox::new(d.0.clone()))
+    ctx.session.ext.get::<InboxDir>().map(|d| d.inbox.clone())
 }
 
 pub(crate) fn workspace_of(inbox: &Inbox) -> Option<Workspace> {
-    inbox.dir().parent().and_then(|root| Workspace::open(root).ok())
+    inbox.workspace().ok().flatten()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -141,7 +141,7 @@ fn core_person_ask(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
     }
     let choices: Vec<String> = p.choices.iter().map(|c| c.trim().chars().take(120).collect::<String>()).filter(|c| !c.is_empty()).take(6).collect();
     let inbox = inbox(ctx);
-    let project = inbox.as_ref().and_then(workspace_of);
+    let project = inbox.as_ref().map(Inbox::workspace).transpose()?.flatten();
     if ctx.session.settings.questions_in(project.as_ref().map(|w| &w.manifest)) == Questions::Decide {
         return Ok(ToolOutput::Value(json!({"answered": false, "note": DECIDE_ANSWER})));
     }
@@ -494,7 +494,11 @@ struct ApprovalRequest<'a> {
 /// the person only when the result is a card.
 fn approve_with_from(approval: ApprovalRequest<'_>, cancelled: &dyn Fn() -> bool, waiting: &mut dyn FnMut()) -> Result<Result<(), String>, ToolError> {
     let ApprovalRequest { inbox, auto_mode, clean_room, tool, input, from } = approval;
-    let mut ws = inbox.as_ref().and_then(workspace_of);
+    let mut ws = match inbox.as_ref().map(Inbox::workspace).transpose() {
+        Ok(workspace) => workspace.flatten(),
+        Err(error) if clean_room => return Ok(Err(format!("Clean room: the project's rules could not be read. {}", error.message))),
+        Err(error) => return Ok(Err(format!("The project's rules could not be read. {}", error.message))),
+    };
     if clean_room && let Some(why) = off_limits(ws.as_ref(), tool, input) {
         return Ok(Err(why));
     }
@@ -503,7 +507,7 @@ fn approve_with_from(approval: ApprovalRequest<'_>, cancelled: &dyn Fn() -> bool
         Outcome::Refuse(why) => Ok(Err(why)),
         Outcome::RefuseKind { why, kind } => {
             if let Some(inbox) = inbox {
-                crate::inbox::Activity::approval_refused(inbox.dir(), kind);
+                crate::inbox::Activity::approval_refused(&inbox, kind);
             }
             Ok(Err(why))
         }
@@ -1845,6 +1849,45 @@ mod tests {
     }
 
     #[test]
+    fn both_modes_refuse_a_stale_bound_inbox_but_keep_standalone_web_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(dir.path(), "site", "Copy the site", TargetRef::Website { url: "https://example.test/".into() }).unwrap();
+        ws.set_person(|manifest| {
+            manifest.approvals.insert(ActionKind::Web, Approval::Refuse);
+        })
+        .unwrap();
+        let bound = Inbox::for_project(&ws, ws.inbox_dir());
+        let root = ws.root.clone();
+        let input = json!({"url": "https://example.test/private"});
+        for clean_room in [false, true] {
+            for auto_mode in [false, true] {
+                assert!(approve_with(Some(bound.clone()), auto_mode, clean_room, "WebFetch", &input, &|| false, &mut || {}).unwrap().is_err());
+            }
+        }
+        ws.delete().unwrap();
+        for replaced in [false, true] {
+            if replaced {
+                let mut replacement = Workspace::create_at(&root, "Replacement", "Another site", TargetRef::None, None).unwrap();
+                replacement
+                    .set_person(|manifest| {
+                        manifest.approvals.insert(ActionKind::Web, Approval::Refuse);
+                    })
+                    .unwrap();
+            }
+            for clean_room in [false, true] {
+                for auto_mode in [false, true] {
+                    assert!(
+                        approve_with(Some(bound.clone()), auto_mode, clean_room, "WebFetch", &input, &|| false, &mut || {}).unwrap().is_err(),
+                        "a stale bound inbox must not discard its project's refusal in either mode"
+                    );
+                    let standalone = Inbox::new(dir.path().join("standalone"));
+                    assert_eq!(approve_with(Some(standalone), auto_mode, clean_room, "WebFetch", &input, &|| false, &mut || {}).unwrap(), Ok(()));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reads_inside_the_project_are_allowed_outside_asked() {
         let (_d, w) = ws();
         assert_eq!(decide(Some(&w), "Read", &json!({"file_path": "app/src/main.rs"})), Decision::Allow);
@@ -2475,7 +2518,7 @@ mod tests {
             m.approvals.insert(ActionKind::Publish, Approval::Ask);
         })
         .unwrap();
-        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::new(w.inbox_dir())));
         let inbox = Inbox::new(w.inbox_dir());
         let answerer = std::thread::spawn(move || {
             for _ in 0..100 {
@@ -2514,7 +2557,7 @@ mod tests {
             m.approvals.insert(ActionKind::Publish, Approval::Ask);
         })
         .unwrap();
-        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::for_project(&w)));
         // The run's live feed snapshot, taken before the approval.
         let mut live = crate::feed::load_for_write(&w);
         let held = craft_anything_platform::fs::open_lock_file(&w.root.join(crate::workspace::MANIFEST_LOCK), true).unwrap();
@@ -2592,7 +2635,7 @@ mod tests {
     fn a_projects_choice_decides_whether_questions_reach_the_person() {
         let (_d, w) = ws();
         let e = crate::Engine::new(crate::testing::session());
-        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::new(w.inbox_dir())));
         let call = |id: &str, p: Value| e.call(id, p, crate::CallOptions::new(crate::Caller::Mcp)).unwrap().to_json()["result"].clone();
         let ask = || call("core_person_ask", json!({"question": "Blue or red?", "choices": ["Blue", "Red"]}));
         // Auto mode is on and nothing is chosen: the builder decides, and says so.
@@ -2630,6 +2673,20 @@ mod tests {
     }
 
     #[test]
+    fn a_question_keeps_a_captured_project_error_in_auto_mode() {
+        let (_d, mut w) = ws();
+        w.set_person(|manifest| manifest.questions = Some(Questions::Ask)).unwrap();
+        let e = crate::Engine::new(crate::testing::session());
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::for_project(&w)));
+        let captured = Inbox::for_project(&w, w.inbox_dir());
+        w.delete().unwrap();
+        let expected = captured.workspace().unwrap_err();
+        assert!(e.session().settings.auto_mode);
+        let error = e.call("core_person_ask", json!({"question": "Which colour?"}), crate::CallOptions::new(crate::Caller::Mcp)).unwrap_err();
+        assert_eq!(error.code, expected.code, "a stale project is not a standalone automatic decision");
+    }
+
+    #[test]
     fn auto_mode_refuses_unknown_tools_that_may_publish_or_schedule() {
         for tool in ["Artifact", "CronCreate", "ListAgents"] {
             let result = never_unasked(None, tool, &json!({}));
@@ -2643,7 +2700,7 @@ mod tests {
         let (_d, w) = ws();
         let e = crate::Engine::new(crate::testing::session());
         assert!(e.session().settings.auto_mode, "on by default");
-        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::new(w.inbox_dir())));
         let call = |tool: &str, input: Value| {
             e.call("core_action_approve", json!({"tool_name": tool, "input": input}), crate::CallOptions::new(crate::Caller::Mcp)).unwrap().to_json()
         };

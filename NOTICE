@@ -38,3 +38,8 @@ built in through craft-image-codecs, is (MIT OR Apache-2.0) AND IJG. Its licence
 third-party licence bundle; ATTRIBUTION.md records the source and version.
 
 Builds made with craft-fonts (CRAFT_FONTS_DIR) also embed the fonts listed in ATTRIBUTION.md.
+
+Project lifecycle coordination uses same-file 1.0.6 (Andrew Gallant and contributors),
+unmodified, under Unlicense OR MIT, and getrandom 0.3.4 (The Rand Project Developers),
+unmodified, under MIT OR Apache-2.0. Their complete licence texts ship in the third-party
+licence bundle; exact sources and versions are recorded in ATTRIBUTION.md.

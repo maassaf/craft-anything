@@ -253,14 +253,29 @@ fn main() {
         });
     }
     if want("project") {
-        render(&out, "project", w, h, scale, || {
+        let directory = tempfile::tempdir().expect("a project fixture for the usage snapshot");
+        let project = craft_anything_engine::workspace::Workspace::create(
+            directory.path(),
+            "example.com",
+            "Recreate this website",
+            craft_anything_engine::workspace::TargetRef::Website { url: "https://example.com".into() },
+        )
+        .expect("create the project snapshot's captured owner");
+        render(&out, "project", w, h, scale, move || {
             let mut a = demo::app(demo::engine(Mode::Beginner, true));
             demo::fill_project(&mut a);
             // What the build took and used (side panel and title bar).
             let mut u = craft_anything_engine::workspace::ProjectUsage { work_ms: 725_000, ..Default::default() };
             u.add_turn(1_180_000, 42_000, Some(3.21), true);
-            if let Some(root) = a.workspace.as_ref().map(|w| w.root.clone()) {
-                a.usage.insert(root, craft_anything_ui_egui::usage::ProjectClock { saved: u.clone(), since: None, unreadable: false });
+            if let Some(shown) = a.workspace.take() {
+                let mut ws = project;
+                let mut manifest = shown.manifest;
+                manifest.generation.clone_from(&ws.manifest.generation);
+                manifest.created_ms = ws.manifest.created_ms;
+                ws.manifest = manifest;
+                let owner = craft_anything_ui_egui::ProjectKey::from(ws.identity().expect("the fixture's captured owner"));
+                a.usage.insert(owner, craft_anything_ui_egui::usage::ProjectClock { saved: u.clone(), since: None, unreadable: false });
+                a.workspace = Some(ws);
             }
             a.session_usage = u;
             a

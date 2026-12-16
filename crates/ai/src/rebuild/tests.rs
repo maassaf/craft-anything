@@ -1,11 +1,20 @@
 use super::check::build_check;
 use super::*;
 
+#[path = "lifecycle_followup_tests.rs"]
+mod lifecycle_followup;
+
 #[path = "website_language_tests.rs"]
 mod website_language;
 
 #[path = "note_progress_tests.rs"]
 mod note_progress;
+
+#[path = "note_size_tests.rs"]
+mod note_size;
+
+#[path = "note_receipt_tests.rs"]
+mod note_receipt;
 
 #[path = "stall_tests.rs"]
 mod stall;
@@ -566,7 +575,7 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
     let mut ws = Workspace::create(d.path(), "x", "Copy this game", TargetRef::None).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let notes: Arc<Mutex<Vec<Note>>> = Arc::default();
-    let w = Worker {
+    let mut w = Worker {
         wake: Default::default(),
         engine: Arc::new(Engine::new(craft_anything_engine::testing::session())),
         tx,
@@ -587,6 +596,12 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     assert!(w.added(&mut ws, true, true).unwrap().is_none(), "nothing added, nothing to say");
     use craft_anything_engine::questions::{self, AskedQuestion};
@@ -604,23 +619,59 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
     notes.lock().unwrap().push(note(9, "Older"));
     std::thread::sleep(Duration::from_millis(5));
     craft_anything_engine::tools::deep::stop_for(&ws.root).unwrap();
-    w.added(&mut ws, true, true).unwrap().unwrap();
+    let older = w.added(&mut ws, true, true).unwrap().unwrap();
+    deliver_added(&mut w, &mut ws, &older);
     assert!(craft_anything_engine::tools::deep::stopped(&ws.root), "a note from before the stop doesn't undo it");
     let _ = rx.try_iter().count();
     std::thread::sleep(Duration::from_millis(5));
     let mut first = note(1, "Make it faster");
     first.questions = vec![asked];
     notes.lock().unwrap().extend([first, note(2, "A blue sky")]);
-    let (p, more) = w.added(&mut ws, true, true).unwrap().unwrap();
+    let added = w.added(&mut ws, true, true).unwrap().unwrap();
+    let (p, more) = (&added.prompt, &added.questions);
     assert!(!craft_anything_engine::tools::deep::stopped(&ws.root), "a note is a new request, so Ghidra may run again");
     assert!(p.contains("where is the score kept") && p.contains("- Make it faster (pictures: a.png)\n- A blue sky"), "{p}");
     assert_eq!(more.len(), 1, "the question is marked told after the turn");
+    deliver_added(&mut w, &mut ws, &added);
     assert!(notes.lock().unwrap().is_empty(), "each note goes in once");
     // The notes join the feed as they're read, before the step that reads them.
     let events: Vec<RunEvent> = rx.try_iter().collect();
     let shown: Vec<_> = events.iter().filter_map(|e| if let RunEvent::Note { shown, .. } = e { Some(shown.as_str()) } else { None }).collect();
     assert_eq!(shown, ["Make it faster", "A blue sky"]);
-    assert!(matches!(events.last(), Some(RunEvent::Step { text, .. }) if text == "Reading what you added…"));
+    assert!(
+        matches!(events.iter().rev().find(|event| matches!(event, RunEvent::Step { .. })), Some(RunEvent::Step { text, .. }) if text == "Reading what you added…")
+    );
+}
+
+/// Accept one prepared note prompt at the real conversation boundary, then finish its turn.
+fn deliver_added(worker: &mut Worker, ws: &mut Workspace, added: &AddedNotes) {
+    #[derive(Default)]
+    struct Accepted(Vec<String>);
+
+    impl Conversation for Accepted {
+        fn send(&mut self, text: &str) {
+            self.0.push(text.into());
+        }
+        fn poll(&mut self) -> Vec<AgentEvent> {
+            vec![AgentEvent::TurnDone {
+                backend: "fixture".into(),
+                input_tokens: 0,
+                output_tokens: 0,
+                tokens_unknown: false,
+                cost_usd: None,
+                cost_is_estimate: false,
+            }]
+        }
+        fn answer_consent(&mut self, _: &str, _: bool) {}
+        fn stop(&mut self) {}
+        fn is_busy(&self) -> bool {
+            false
+        }
+    }
+
+    let mut agent = Accepted::default();
+    worker.converse(ws, &mut agent, &added.prompt).unwrap();
+    assert_eq!(agent.0.as_slice(), std::slice::from_ref(&added.prompt));
 }
 
 /// #857: a note handed over by a coding agent's tool hook never sees the after-turn message, so
@@ -671,6 +722,7 @@ fn a_note_written_for_the_hook_carries_its_answers() {
         running: Arc::new(AtomicBool::new(true)),
         preview: Arc::default(),
         notes: Arc::default(),
+        returned_notes: Arc::default(),
         clean_room: false,
         feed,
         root: ws.root.clone(),
@@ -687,10 +739,13 @@ fn a_note_written_for_the_hook_carries_its_answers() {
     assert_eq!(claimed.len(), 1);
     assert!(claimed[0].contains("where is the score kept"), "{}", claimed[0]);
     assert!(notes::was_read(&dir, id));
-    // The run ended before relaying it: its raw text goes next, and the next run's mode decides
-    // whether the answers are included, so they stay untold here.
-    assert_eq!(run.take_notes().len(), 1);
-    assert_eq!(questions::untold(&ws, false).len(), 1, "the next run decides whether to tell it");
+    // The hook already delivered this request. Finishing before relay must not send it again.
+    // Handoff leaves the claim marker and question acknowledgement unchanged.
+    run.running.store(false, Ordering::SeqCst);
+    assert!(run.try_take_notes().unwrap().is_empty(), "a hook-delivered note is not a request for the next run");
+    assert!(run.waiting().is_empty(), "successful handoff removes the delivered note from the queue");
+    assert!(notes::was_read(&dir, id), "finished-run handoff keeps the hook's claim");
+    assert_eq!(questions::untold(&ws, false).len(), 1, "handoff itself does not acknowledge the attached answers");
 }
 
 /// A run as `RebuildRun::start` makes it, without a builder.
@@ -705,6 +760,7 @@ fn bare_run(ws: &Workspace) -> RebuildRun {
         running: Arc::new(AtomicBool::new(true)),
         preview: Arc::default(),
         notes: Arc::default(),
+        returned_notes: Arc::default(),
         clean_room: false,
         feed,
         root: ws.root.clone(),
@@ -737,6 +793,12 @@ fn notes_worker(ws: &Workspace, run: &RebuildRun) -> Worker {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: run.returned_notes.clone(),
     }
 }
 
@@ -753,7 +815,9 @@ fn a_note_left_before_a_stop_keeps_it_across_a_restart() {
         assert_eq!(left.len(), 1, "the note was left for the next run");
         let run = bare_run(ws);
         run.restore_left(left);
-        notes_worker(ws, &run).added(ws, true, true).unwrap().expect("the left note is read");
+        let mut worker = notes_worker(ws, &run);
+        let added = worker.added(ws, true, true).unwrap().expect("the left note is read");
+        deliver_added(&mut worker, ws, &added);
         assert!(run.waiting().is_empty(), "the builder took it");
         deep::stopped(&ws.root)
     }
@@ -1850,6 +1914,12 @@ fn an_api_backend_builds_with_the_build_tools() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     w.attach(&ws).unwrap();
     // The model writes a file with the Build tools, then answers.
@@ -2063,6 +2133,12 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let check = |round| w.run_checks(&ws, &SheetKind, round).unwrap().remove(0);
 
@@ -2425,7 +2501,7 @@ mod picking_up_a_build {
 
     #[test]
     fn a_restored_queued_request_keeps_separate_waiting_notes() {
-        for version in [1, 2, 3] {
+        for version in [1, 2, 3, 4] {
             let b = bench();
             let ws = worked_on(&b);
             let picture = ws.root.join("attachments/colors.png");
@@ -2438,6 +2514,12 @@ mod picking_up_a_build {
                 std::fs::write(
                     ws.inbox_dir().join("queued-request.json"),
                     r#"{"version":2,"message":"Add a search box","shown":null,"shown_pictures":[],"carried_notes":[]}"#,
+                )
+                .unwrap();
+            } else if version == 3 {
+                std::fs::write(
+                    ws.inbox_dir().join("queued-request.json"),
+                    r#"{"version":3,"message":"Add a search box","shown":null,"shown_pictures":[],"carried_notes":[],"asked":{"secs_since_epoch":1,"nanos_since_epoch":0}}"#,
                 )
                 .unwrap();
             } else {
@@ -2961,9 +3043,12 @@ mod picking_up_a_build {
         impl ChatModel for NoteModel {
             fn turn(&mut self, req: &TurnRequest<'_>, delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<TurnResult, ToolError> {
                 if self.add && self.script.seen.lock().unwrap().len() == 1 {
-                    self.notes.lock().unwrap().push(note(self.text));
+                    let added = note(self.text);
                     if self.claim {
-                        notes::hand_over(&self.dir, 42, self.text, None).unwrap();
+                        notes::hand_over_note(&self.dir, &added, self.text, false).unwrap();
+                    }
+                    self.notes.lock().unwrap().push(added);
+                    if self.claim {
                         assert_eq!(notes::claim(&self.dir), [self.text]);
                     }
                 }
@@ -3538,7 +3623,7 @@ fn a_key_removed_through_a_run_stops_being_spent_by_every_run_and_the_app() {
     drop(shown);
     // The app asks in a project of its own, as a run working in its session would.
     let ws_c = Workspace::create(dir.path(), "c", "Make a game", TargetRef::None).unwrap();
-    app.session().ext.insert(Arc::new(InboxDir(ws_c.inbox_dir())));
+    app.session().ext.insert(Arc::new(InboxDir::new(ws_c.inbox_dir())));
     let store = crate::KeyStore::file_only(dir.path().join("keys.toml"));
     store.set(crate::keys::FAL_KEY, "k-1").unwrap();
     a.load_asset_keys(&store);
@@ -3649,6 +3734,12 @@ pub(crate) fn check_worker(ws: &Workspace, deep: bool) -> Worker {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
@@ -3682,7 +3773,7 @@ fn a_workers_first_turn_replaces_the_previous_runs_tally() {
     .unwrap();
 
     let mut worker = check_worker(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     worker.record_usage(Some(&AgentEvent::TurnDone {
         backend: "stand-in".into(),
         input_tokens: 7,
@@ -3710,7 +3801,7 @@ fn a_worker_with_no_turns_drops_a_stale_last_run() {
     ProjectUsage::update(&ws.root, |u| u.last_run = Some(stale)).unwrap();
 
     let mut worker = check_worker(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     worker.record_usage(None);
 
     assert!(ProjectUsage::read(&ws.root).known().unwrap().last_run.is_none(), "the unstarted run drops the old line");
@@ -3730,7 +3821,7 @@ fn a_bill_without_a_pending_turn_adds_no_run_turn() {
     ProjectUsage::update(&ws.root, |u| u.last_run = Some(stale)).unwrap();
 
     let mut worker = check_worker(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     worker.spend.unsaved_billed_usd = 0.25;
     worker.record_usage(None);
 
@@ -3755,7 +3846,7 @@ fn every_failed_turn_is_recovered_once() {
     std::fs::write(ws.root.join("usage.json"), b"not a usage record").unwrap();
 
     let mut worker = check_worker(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     let turn = |cost_usd| AgentEvent::TurnDone {
         backend: "stand-in".into(),
         input_tokens: 7,
@@ -3774,10 +3865,10 @@ fn every_failed_turn_is_recovered_once() {
     worker.record_usage(None);
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().expect("the failed turns are the run's tally");
-    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (2, 0, true), "{run:?}");
+    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (2, 18, false), "both complete reports are recovered: {run:?}");
     assert!((run.cost_usd - 0.75).abs() < 1e-9, "both bills are counted: {run:?}");
     assert!((u.api_billed_usd - 0.75).abs() < 1e-9, "both bills are in the project: {u:?}");
-    assert!(u.tokens_incomplete, "both failed turns lost their tokens");
+    assert_eq!((u.tokens(), u.tokens_incomplete), (18, false), "both reports also reach project totals exactly once");
 }
 
 /// A failed turn keeps its reported price and estimate status apart from the billed amount the
@@ -3790,7 +3881,7 @@ fn failed_turns_keep_prices_estimates_and_unknowns_separate() {
     std::fs::write(ws.root.join("usage.json"), b"not a usage record").unwrap();
 
     let mut worker = check_worker(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     let turn = |cost_usd, cost_is_estimate| AgentEvent::TurnDone {
         backend: "stand-in".into(),
         input_tokens: 7,
@@ -3815,13 +3906,13 @@ fn failed_turns_keep_prices_estimates_and_unknowns_separate() {
     worker.record_usage(None);
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().expect("all failed turns are recovered");
-    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (3, 0, true), "{run:?}");
+    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (3, 27, false), "all three reports keep their known tokens: {run:?}");
     assert!((run.cost_usd - 0.35).abs() < 1e-9, "the estimate is kept in the total cost: {run:?}");
     assert!((run.api_billed_usd - 0.25).abs() < 1e-9, "only the key price is billed: {run:?}");
     assert!(run.priced && run.unpriced, "one price is reported and one turn reported none: {run:?}");
     assert!((u.cost_usd - 0.35).abs() < 1e-9, "the project keeps the estimate too: {u:?}");
     assert!((u.api_billed_usd - 0.25).abs() < 1e-9, "the project keeps the billed part separate: {u:?}");
-    assert!(u.priced && u.tokens_incomplete, "the project has a price and incomplete counts: {u:?}");
+    assert_eq!((u.tokens(), u.priced, u.tokens_incomplete), (27, true, false), "an unknown price does not lose known tokens: {u:?}");
 }
 
 /// A failed turn that reported $0.00 was priced; it must not turn into an unknown price.
@@ -3833,7 +3924,7 @@ fn a_failed_zero_dollar_turn_is_priced_not_unknown() {
     std::fs::write(ws.root.join("usage.json"), b"not a usage record").unwrap();
 
     let mut worker = check_worker(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     let turn = AgentEvent::TurnDone {
         backend: "stand-in".into(),
         input_tokens: 7,
@@ -3879,7 +3970,7 @@ fn a_failed_turn_is_recovered_by_the_next_update_including_none() {
     std::fs::write(ws.root.join("usage.json"), b"not a usage record").unwrap();
 
     let mut worker = check_worker(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     let turn = |cost_usd| AgentEvent::TurnDone {
         backend: "stand-in".into(),
         input_tokens: 7,
@@ -3901,18 +3992,19 @@ fn a_failed_turn_is_recovered_by_the_next_update_including_none() {
     let clock = worker.usage.as_ref().unwrap();
     assert!(!clock.pending() && clock.started);
     assert_eq!(worker.spend.unsaved_billed_usd, 0.0);
-    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (1, 0, true), "the failed turn is the run's tally, marked incomplete: {run:?}");
+    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (1, 9, false), "the failed save retains the complete turn: {run:?}");
     assert!((run.cost_usd - 0.25).abs() < 1e-9, "the run keeps the recovered bill: {run:?}");
     assert!((u.api_billed_usd - 1.25).abs() < 1e-9, "the bill is counted once in the project: {u:?}");
-    assert!(u.tokens_incomplete, "the project also says the failed turn's tokens are incomplete");
+    assert_eq!((u.tokens(), u.tokens_incomplete), (159, false), "project totals keep the old 150 and the recovered 9 tokens");
 
     // A later successful turn appends instead of replacing or counting the recovered bill again.
     worker.record_usage(Some(&turn(0.1)));
     let u = ProjectUsage::read(&ws.root).known().unwrap();
     let run = u.last_run.as_ref().unwrap();
-    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (2, 9, true), "{run:?}");
+    assert_eq!((run.turns, run.tokens(), run.tokens_incomplete), (2, 18, false), "{run:?}");
     assert!((run.cost_usd - 0.35).abs() < 1e-9, "the recovered bill and the later turn are counted once: {run:?}");
     assert!((u.api_billed_usd - 1.35).abs() < 1e-9, "no double count in the project: {u:?}");
+    assert_eq!(u.tokens(), 168, "the recovered and later reports are each added to project totals once");
 }
 
 /// A turn's save result is its own event; periodic and final saves are separate, so a flush can't
@@ -3922,7 +4014,7 @@ fn a_turn_reports_its_own_save_result() {
     let d = tempfile::tempdir().unwrap();
     let ws = Workspace::create(d.path(), "Notes", "Make notes", TargetRef::None).unwrap();
     let (mut worker, events) = check_worker_with_events(&ws, false);
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now(), started: false, pending_turns: Vec::new() });
+    worker.usage = Some(UsageClock::new(ws.identity().unwrap().clone()));
     let turn = |cost_usd| AgentEvent::TurnDone {
         backend: "stand-in".into(),
         input_tokens: 7,
@@ -3958,7 +4050,7 @@ fn a_failed_last_run_reset_is_returned() {
     let ws = Workspace::create(d.path(), "Notes", "Make notes", TargetRef::None).unwrap();
     let future = ProjectUsage { version: USAGE_VERSION + 1, last_run: Some(RunUsage::default()), ..ProjectUsage::default() };
     std::fs::write(ws.root.join(USAGE_FILE), serde_json::to_vec(&future).unwrap()).unwrap();
-    let error = clear_last_run(&ws.root).unwrap_err();
+    let error = clear_last_run(ws.identity().unwrap()).unwrap_err();
     assert!(error.message.contains("newer Craft Anything"), "{error:?}");
 }
 
@@ -4593,6 +4685,12 @@ fn preparing_the_builders_agent_does_not_lock_up() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let entry = crate::BackendEntry {
         config: crate::BackendConfig {
@@ -4640,6 +4738,12 @@ fn the_run_answers_the_builders_own_check_during_its_turn() {
         self_check: Some((Arc::new(SheetKind), 90.0)),
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let mut builder = ChecksItsWork { root: ws.root.clone(), asked: None, reply: None };
     let reply = w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4683,6 +4787,12 @@ fn a_stopped_build_answers_the_check_it_took() {
         self_check: Some((Arc::new(SheetKind), 90.0)),
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let asks = Inbox::new(self_check::asks_dir(&ws.root));
     let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the build", "", Vec::new(), false, None).unwrap();
@@ -4701,11 +4811,16 @@ fn a_stopped_build_answers_the_check_it_took() {
 fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
     struct Wrote {
         investigation: PathBuf,
+        stop: CancelToken,
+        sent: bool,
         polls: usize,
     }
     impl Conversation for Wrote {
-        fn send(&mut self, _: &str) {}
+        fn send(&mut self, _: &str) {
+            self.sent = true;
+        }
         fn poll(&mut self) -> Vec<AgentEvent> {
+            assert!(self.sent, "the tool belongs to an accepted turn");
             self.polls += 1;
             if self.polls > 1 {
                 return Vec::new();
@@ -4714,6 +4829,9 @@ fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
             project
                 .store_unknown(&craft_anything_evidence::Unknown::new("What does the save file hold?", "storage", craft_anything_evidence::Severity::default()))
                 .unwrap();
+            // Stop after the accepted turn's tool writes, while the other tool still holds
+            // the session. A stop before submission correctly prevents a new turn entirely.
+            self.stop.cancel();
             vec![AgentEvent::ToolFinished { call_id: "1".into(), tool: "core_unknown_record".into(), ok: true, summary: String::new(), evidence_id: None }]
         }
         fn answer_consent(&mut self, _: &str, _: bool) {}
@@ -4741,10 +4859,10 @@ fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
         Inbox::new(&asks).wait(&id, Duration::from_secs(60), &|| false).expect("the stopped check is answered");
     });
     holding.recv().unwrap();
-    w.stop.cancel();
-    let mut agent = Wrote { investigation: ws.investigation_dir(), polls: 0 };
+    let mut agent = Wrote { investigation: ws.investigation_dir(), stop: w.stop.clone(), sent: false, polls: 0 };
     let err = w.turn_with_wait(&mut ws, &mut agent, "Carry on", true, None, |_, _| panic!("no retry")).unwrap_err();
     holder.join().unwrap();
+    assert!(agent.sent, "the stop happened after the builder accepted the turn");
     assert_eq!(err.code, ErrorCode::Cancelled, "the run still stops");
     assert_eq!(w.engine.session().unknowns().count(), 1, "the view has what the finished tool wrote");
 }
@@ -4753,10 +4871,17 @@ fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
 /// waiting on Ghidra can; the view's refresh is given up.
 #[test]
 fn a_stopped_check_does_not_wait_for_a_busy_session() {
-    struct Finished;
+    struct Finished {
+        stop: CancelToken,
+        sent: bool,
+    }
     impl Conversation for Finished {
-        fn send(&mut self, _: &str) {}
+        fn send(&mut self, _: &str) {
+            self.sent = true;
+        }
         fn poll(&mut self) -> Vec<AgentEvent> {
+            assert!(self.sent, "the tool belongs to an accepted turn");
+            self.stop.cancel();
             vec![AgentEvent::ToolFinished { call_id: "1".into(), tool: "core_unknown_record".into(), ok: true, summary: String::new(), evidence_id: None }]
         }
         fn answer_consent(&mut self, _: &str, _: bool) {}
@@ -4782,12 +4907,13 @@ fn a_stopped_check_does_not_wait_for_a_busy_session() {
     Inbox::new(self_check::asks_dir(&ws.root))
         .post(craft_anything_engine::inbox::RequestKind::Question, "Check the build", "", Vec::new(), false, None)
         .unwrap();
-    w.stop.cancel();
+    let mut agent = Finished { stop: w.stop.clone(), sent: false };
     let started = Instant::now();
-    let err = w.turn_with_wait(&mut ws, &mut Finished, "Carry on", true, None, |_, _| panic!("no retry")).unwrap_err();
+    let err = w.turn_with_wait(&mut ws, &mut agent, "Carry on", true, None, |_, _| panic!("no retry")).unwrap_err();
     let took = started.elapsed();
     release.send(()).unwrap();
     holder.join().unwrap();
+    assert!(agent.sent, "the stop happened after the builder accepted the turn");
     assert_eq!(err.code, ErrorCode::Cancelled, "the run still stops");
     assert!(took < Duration::from_secs(20), "the stop waited {took:?} for the session");
 }
@@ -4846,6 +4972,12 @@ fn decompiling_once_is_remembered_by_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let mut builder = Decompiles { events: Vec::new() };
     w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4915,6 +5047,12 @@ fn a_build_says_why_it_refused_a_tool_that_needs_consent() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let mut builder = AsksConsent::default();
     w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -5202,10 +5340,21 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let dir = notes::notes_dir(&ws.inbox_dir());
-    notes::hand_over(&dir, 1, "make the header blue", None).unwrap();
-    notes::hand_over(&dir, 2, "add a footer", None).unwrap();
+    let original = {
+        let waiting = w.notes.lock().unwrap();
+        for note in waiting.iter() {
+            notes::hand_over_note(&dir, note, &note.text, false).unwrap();
+        }
+        notes::Carried::from(&waiting[0])
+    };
     // The agent's hook takes the first one at a step; the second comes in after it.
     std::fs::rename(dir.join("2.json"), dir.join("2.wait")).unwrap();
     assert_eq!(notes::claim(&dir), ["make the header blue"]);
@@ -5216,11 +5365,16 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
     assert!(questions::untold(&ws, false).is_empty(), "the answers in a read note are told");
     let shown: Vec<String> = rx.try_iter().filter_map(|e| if let RunEvent::Note { shown, .. } = e { Some(shown) } else { None }).collect();
     assert_eq!(shown, ["make the header blue"], "it joins the feed as soon as the builder took it");
-    assert!(!notes::was_read(&dir, 1), "its files are gone");
+    assert!(!notes::was_read(&dir, 1), "the acknowledged hook payload is retired");
+    let stale = notes::recover(&dir, &[original]).err().expect("durable acceptance evidence survives payload cleanup");
+    assert_eq!(stale.code, ErrorCode::FileChanged);
+    assert!(stale.message.contains("already accepted"));
     // After the turn, only the note nobody took is sent, and no hook can hand it over again.
-    let (follow, _) = w.added(&mut ws, true, true).unwrap().unwrap();
+    let added = w.added(&mut ws, true, true).unwrap().unwrap();
+    let follow = &added.prompt;
     assert!(follow.contains("add a footer") && !follow.contains("make the header blue"), "{follow}");
     assert!(notes::claim(&dir).is_empty());
+    deliver_added(&mut w, &mut ws, &added);
 }
 
 /// From a live Next.js + shadcn/ui clone of a fixture page (R2.3): the builder writes its own
@@ -5666,6 +5820,12 @@ fn a_session_left_on_another_computer_starts_a_new_one_from_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let first = resumed_elsewhere("THE BRIEF", &ws.manifest.last_reply, None);
     let reply = w.turn(&mut ws, &mut agent, "The person asks: make it blue", true, Some(first)).unwrap();
@@ -5726,6 +5886,12 @@ fn a_missing_session_with_nothing_to_start_from_is_said_plainly() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let e = w
         .turn_with_wait(&mut ws, &mut agent, "Carry on.", true, None, |_, _| panic!("a missing session without a fresh start must not be retried"))
@@ -5797,6 +5963,12 @@ fn the_builders_conversation_travels_with_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let adapter = KeepsSessions(store.path().to_path_buf());
     // No session yet, or one this computer doesn't have: nothing to keep, nothing said.
@@ -5879,6 +6051,12 @@ fn waiting_for_another_analysis(d: &Path, limit_secs: u64) -> (Worker, std::sync
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        carried_notes: None,
+        carried_in_prompt: Vec::new(),
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
 
     // Another process is already analysing this program: a fresh lock beside its project.
@@ -5977,6 +6155,12 @@ fn a_later_run_opens_the_projects_program_again_for_the_builder() {
             self_check: None,
             reset_progress_after_notes: false,
             taken_in_turn: Vec::new(),
+            accepted_in_turn: false,
+            sending_notes: None,
+            carried_notes: None,
+            carried_in_prompt: Vec::new(),
+            pending_read: Vec::new(),
+            returned_notes: Arc::default(),
         };
         w.reopen_target(&mut ws, app.as_ref(), true, deep).unwrap();
         assert!(w.engine.session().shared_targets().is_empty(), "a builder over SSH isn't handed this computer's targets");
@@ -6044,10 +6228,10 @@ fn a_busy_stop_lock_never_fails_a_request() {
     craft_anything_engine::tools::deep::stop_for(&ws.root).unwrap();
     let lock = std::fs::OpenOptions::new().read(true).write(true).open(ws.root.join(craft_anything_engine::tools::deep::STOP_LOCK)).unwrap();
     lock.lock().unwrap();
-    super::let_ghidra_run_again(&ws.root, std::time::SystemTime::now());
+    super::let_ghidra_run_again(&ws, std::time::SystemTime::now());
     assert!(craft_anything_engine::tools::deep::stopped(&ws.root), "couldn't take the lock, so it stays off");
     lock.unlock().unwrap();
-    super::let_ghidra_run_again(&ws.root, std::time::SystemTime::now());
+    super::let_ghidra_run_again(&ws, std::time::SystemTime::now());
     assert!(!craft_anything_engine::tools::deep::stopped(&ws.root));
 }
 
@@ -6200,4 +6384,114 @@ fn build_detach_and_api_chat_keep_build_investigations_isolated() {
         "chat targeting project B keeps B's investigation attached"
     );
     assert!(journal_text(&ws_b.investigation_dir()).contains("Keep in project B"), "project B chat writes into B's journal");
+}
+
+#[test]
+fn pausing_a_turn_keeps_a_failed_note_return_visible() {
+    for copying in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(directory.path(), "Paused return", "Build it", TargetRef::None).unwrap();
+        let run = bare_run(&ws);
+        let id = run.add_note("Keep the unreceived request".into(), "Keep this request".into(), Vec::new());
+        let mut worker = notes_worker(&ws, &run);
+        let added = worker.added(&mut ws, false, true).unwrap().unwrap();
+        deliver_added(&mut worker, &mut ws, &added);
+        drop(added);
+        assert_eq!(worker.taken_in_turn.iter().map(|note| note.id).collect::<Vec<_>>(), [id]);
+
+        // Pause after an accepted empty turn returns its notes. A copy can prevent that
+        // return from reaching disk, although the current window still owns the notes.
+        ws.set_status(Status::Building, "Waiting for the builder").unwrap();
+        let mut copy = copying.then(|| ws.identity().unwrap().reserve_exclusive().unwrap());
+        let error = worker.give_back_taken(&ws, ToolError::cancelled());
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert_eq!(error.message.contains("could not be saved for a restart"), copying);
+        let mut waiting_messages = Vec::new();
+        let (ok, message, paused) = run_outcome_reporting(Ok(Err(error)), &mut ws, |event| {
+            assert!(copy.is_some(), "the copy must still own the reservation during the first status save");
+            let RunEvent::Step { step, text } = &event else { panic!("waiting must remain visible in the simple project feed") };
+            assert_ne!(*step, Step::Done, "waiting cannot report a completed build");
+            waiting_messages.push(text.clone());
+            worker.emit(event);
+            let feed = run.feed.lock().unwrap();
+            assert!(matches!(feed.items().last(), Some(feed::FeedItem::Step { text, .. }) if text == waiting_messages.last().unwrap()));
+            assert!(!feed.items().iter().any(|item| matches!(item, feed::FeedItem::Paused)), "Pause is not complete until its status is saved");
+            drop(feed);
+            drop(copy.take());
+        });
+        drop(copy.take());
+        assert!(!ok && paused);
+        worker.emit(RunEvent::Finished { ok, message: message.clone(), paused });
+
+        let saved = Workspace::open(&ws.root).unwrap();
+        assert_eq!(saved.manifest.status, Status::Stopped);
+        assert_eq!(waiting_messages.len(), usize::from(copying));
+        if copying {
+            assert!(waiting_messages[0].contains("could not be saved for a restart") && waiting_messages[0].contains("Keep this window open"));
+        }
+        let feed = run.feed.lock().unwrap().items().to_vec();
+        assert!(matches!(feed.last(), Some(feed::FeedItem::Paused)));
+        let warnings: Vec<_> = feed
+            .iter()
+            .filter_map(|item| match item {
+                feed::FeedItem::Error { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        if copying {
+            assert!(message.contains("could not be saved for a restart") && message.contains("Keep this window open"), "{message}");
+            assert_eq!(saved.manifest.note, message, "the saved paused status keeps the recovery warning");
+            assert_eq!(
+                warnings,
+                ["Another operation is using this project.", message.as_str()],
+                "the busy feed save and the final recovery warning are distinct and each remains visible once"
+            );
+        } else {
+            assert_eq!(message, "Paused.");
+            assert_eq!(saved.manifest.note, "Paused. Send a message to continue.");
+            assert!(warnings.is_empty(), "a durable return keeps an ordinary Pause quiet");
+        }
+        assert_eq!(run.waiting().iter().map(|note| note.id).collect::<Vec<_>>(), [id], "both paths retain the request in the current window");
+        if !copying {
+            drop(worker);
+            drop(run);
+            let restarted = Workspace::open(&ws.root).unwrap();
+            let (recovered, acknowledgements) = notes::recover(&notes::notes_dir(&restarted.inbox_dir()), &[]).unwrap();
+            assert_eq!(recovered.iter().map(|note| note.id).collect::<Vec<_>>(), [id], "the successful return survives a fresh workspace without the old run");
+            assert_eq!(recovered[0].note.text, "Keep the unreceived request");
+            assert_eq!(recovered[0].note.shown, "Keep this request");
+            assert!(recovered[0].delivered, "the returned note retains its existing feed delivery");
+            assert!(acknowledgements.is_empty(), "a returned prompt is distinct from a pending hook acknowledgement");
+        }
+    }
+}
+
+#[test]
+fn a_paused_status_wait_never_writes_into_a_replacement_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(directory.path(), "Original paused project", "Keep the original request", TargetRef::None).unwrap();
+    ws.set_status(Status::Building, "Original build").unwrap();
+    let original = ws.clone();
+    let root = ws.root.clone();
+    let mut copy = Some(ws.identity().unwrap().reserve_exclusive().unwrap());
+    let mut replacement_bytes = None;
+    let mut waiting = 0;
+    let error = ToolError::new(ErrorCode::Cancelled, "The unreceived notes remain in this window, but could not be saved for a restart.")
+        .with_remediation("Keep this window open.");
+    let (ok, message, paused) = run_outcome_reporting(Ok(Err(error)), &mut ws, |event| {
+        waiting += 1;
+        assert!(matches!(event, RunEvent::Step { text, .. } if text.contains("Keep this window open")));
+        drop(copy.take());
+        original.clone().delete().unwrap();
+        let mut replacement = Workspace::create_at(&root, "Replacement", "Only the new request", TargetRef::None, None).unwrap();
+        replacement.set_status(Status::Ready, "Replacement result").unwrap();
+        replacement_bytes = Some(std::fs::read(root.join("craft.json")).unwrap());
+    });
+    assert_eq!(waiting, 1);
+    assert!(!ok && paused);
+    assert!(message.contains("The paused status could not be saved"), "{message}");
+    assert_eq!(std::fs::read(root.join("craft.json")).unwrap(), replacement_bytes.unwrap(), "the old pause cannot change the replacement's manifest");
+    let replacement = Workspace::open(&root).unwrap();
+    assert_eq!(replacement.manifest.status, Status::Ready);
+    assert_eq!(replacement.manifest.note, "Replacement result");
 }

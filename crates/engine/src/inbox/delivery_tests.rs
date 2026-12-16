@@ -30,6 +30,101 @@ fn waiting_card(items: &[FeedItem], id: &str) -> bool {
 }
 
 #[test]
+fn a_copy_lock_timeout_keeps_the_question_waiter_active() {
+    let (_dir, ws, inbox) = workspace();
+    let id = question(&inbox, "Which colour?");
+    let copy = ws.identity().unwrap().reserve_exclusive().unwrap();
+    let (observed, waiting) = mpsc::channel();
+    let (resume, resumed) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let (inbox, id) = (&inbox, &id);
+        let waiter = scope.spawn(move || {
+            inbox.try_wait_observing(id, Duration::from_secs(30), &|| false, read_answer, delivery::sync_directory, || {
+                observed.send(()).unwrap();
+                resumed.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+        });
+        let observation = waiting.recv_timeout(Duration::from_secs(10));
+        drop(copy);
+        observation.expect("a busy project must retry the still-active question after its lock timeout");
+        inbox.answer(id, &reply("Blue")).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(waiter.join().unwrap().unwrap(), Some(reply("Blue")));
+    });
+    assert!(inbox.request_withdrawn(&id).unwrap());
+    assert!(inbox.try_wait(&id, Duration::ZERO, &|| false).unwrap().is_none(), "the saved reply is returned only once");
+}
+
+#[test]
+fn a_published_reply_wins_interruption_while_a_copy_holds_the_project() {
+    for cancelled in [true, false] {
+        let (_dir, ws, inbox) = workspace();
+        let id = question(&inbox, "Keep this reply?");
+        let submission = inbox.answer_recorded(&ws, &id, &reply("Keep these words"), "Keep these words").unwrap();
+        let copy = ws.identity().unwrap().reserve_exclusive().unwrap();
+        let (observed, waiting) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let (inbox, id) = (&inbox, &id);
+            let waiter = scope.spawn(move || {
+                let announced = std::cell::Cell::new(false);
+                inbox.try_wait(id, Duration::ZERO, &|| {
+                    if !announced.replace(true) {
+                        observed.send(()).unwrap();
+                        resumed.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                    cancelled
+                })
+            });
+            let observation = waiting.recv_timeout(Duration::from_secs(10));
+            drop(copy);
+            resume.send(()).unwrap();
+            observation.expect("interruption must be observed while the project reservation is held");
+            assert_eq!(waiter.join().unwrap().unwrap(), Some(reply("Keep these words")), "a published reply wins both cancellation and expiry");
+        });
+        assert!(inbox.request_withdrawn(&id).unwrap());
+        assert!(inbox.submission_delivered(&id, &submission).unwrap());
+        assert!(inbox.try_wait(&id, Duration::ZERO, &|| true).unwrap().is_none(), "the reply is returned only once");
+        assert_eq!(saved_answer(&feed::for_display(&ws), &id), Some(("Keep these words".into(), Some(submission))));
+    }
+}
+
+#[test]
+fn an_interrupted_published_reply_has_a_bounded_wait_and_keeps_its_recovery_id() {
+    for cancelled in [true, false] {
+        let (_dir, ws, inbox) = workspace();
+        let id = question(&inbox, "Keep this reply?");
+        inbox.answer_recorded(&ws, &id, &reply("Keep these words"), "Keep these words").unwrap();
+        let publication: Vec<_> = ["request", "answer", "delivery"]
+            .into_iter()
+            .map(|kind| {
+                let path = inbox.path(&id, kind).unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        let copy = ws.reserve_exclusive().unwrap();
+        let (finished, result) = mpsc::channel();
+        let error = std::thread::scope(|scope| {
+            let (inbox, id) = (&inbox, &id);
+            scope.spawn(move || {
+                let _ = finished.send(inbox.try_wait(id, Duration::ZERO, &|| cancelled));
+            });
+            let result = result.recv_timeout(Duration::from_secs(10));
+            drop(copy);
+            result.expect("an interrupted waiter must finish while the project remains busy").unwrap_err()
+        });
+        assert_eq!(error.code, if cancelled { ErrorCode::Cancelled } else { ErrorCode::TimedOut });
+        assert!(error.remediation.as_deref().is_some_and(|text| text.contains(&id) && text.contains("same ID")));
+        for (path, bytes) in publication {
+            assert_eq!(std::fs::read(path).unwrap(), bytes, "recovery keeps every published byte");
+        }
+        assert_eq!(inbox.try_wait(&id, Duration::ZERO, &|| false).unwrap(), Some(reply("Keep these words")));
+        assert!(inbox.try_wait(&id, Duration::ZERO, &|| false).unwrap().is_none(), "recovery hands out the reply once");
+    }
+}
+
+#[test]
 fn persistence_failure_leaves_the_request_waiting_without_publishing() {
     let (_dir, ws, inbox) = workspace();
     let id = question(&inbox, "Which colour?");
@@ -104,11 +199,11 @@ fn a_reserved_request_stays_listed_during_reentrant_feed_persistence() {
             let writing_ws = ws.clone();
             let writing_id = id.clone();
             let writing = scope.spawn(move || {
-                writing_inbox.answer_with(&writing_id, &reply("Blue"), "Blue", |request, submission| {
+                writing_inbox.answer_with(&writing_id, &reply("Blue"), "Blue", |request, submission, guard| {
                     // This re-enters load_for_write -> pending while the reservation is held.
                     // Locking request data would make Windows skip it; a blocking shared read
                     // would wait on this operation itself.
-                    feed::record_submission(&writing_ws, request, "Blue", submission)?;
+                    feed::record_submission(&writing_ws, request, "Blue", submission, guard.unwrap())?;
                     entered
                         .send((
                             writing_inbox.pending().iter().any(|request| request.id == writing_id),
@@ -146,8 +241,8 @@ fn an_unreadable_request_is_not_proof_that_a_saved_reply_was_withdrawn() {
     let id = question(&inbox, "Which colour?");
     assert!(
         inbox
-            .answer_with(&id, &reply("Blue"), "Blue", |request, submission| {
-                feed::record_submission(&ws, request, "Blue", submission)?;
+            .answer_with(&id, &reply("Blue"), "Blue", |request, submission, guard| {
+                feed::record_submission(&ws, request, "Blue", submission, guard.unwrap())?;
                 Err(ToolError::new(ErrorCode::FileError, "The caller could not finish saving."))
             })
             .is_err()
@@ -173,8 +268,8 @@ fn a_windows_exclusive_data_lock_does_not_mean_the_waiting_request_was_withdrawn
     let id = question(&inbox, "Which colour?");
     assert!(
         inbox
-            .answer_with(&id, &reply("Blue"), "Blue", |request, submission| {
-                feed::record_submission(&ws, request, "Blue", submission)?;
+            .answer_with(&id, &reply("Blue"), "Blue", |request, submission, guard| {
+                feed::record_submission(&ws, request, "Blue", submission, guard.unwrap())?;
                 Err(ToolError::new(ErrorCode::FileError, "The caller could not finish saving."))
             })
             .is_err()
@@ -205,7 +300,7 @@ fn old_and_recreated_sidecar_handles_cannot_revive_a_terminal_request() {
                 &answer,
                 &encode_answer(&answer).unwrap(),
                 Some(&receipt),
-                |_, _| panic!("a terminal request was persisted again"),
+                |_, _, _| panic!("a terminal request was persisted again"),
                 |_| {
                     if delivered {
                         inbox.answer_recorded(&ws, &id, &answer, "Blue").unwrap();
@@ -241,10 +336,13 @@ fn identical_retries_after_publication_and_consumption_do_not_persist_twice() {
         if consumed {
             assert_eq!(inbox.try_wait(&id, Duration::ZERO, &|| false).unwrap(), Some(answer.clone()));
         }
-        assert_eq!(inbox.answer_with(&id, &answer, "Allowed", |_, _| panic!("identical retry persisted again")).unwrap(), submission);
-        assert_eq!(inbox.answer_with(&id, &answer, "Different shown text", |_, _| panic!("different reply persisted")).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(inbox.answer_with(&id, &answer, "Allowed", |_, _, _| panic!("identical retry persisted again")).unwrap(), submission);
+        assert_eq!(
+            inbox.answer_with(&id, &answer, "Different shown text", |_, _, _| panic!("different reply persisted")).unwrap_err().code,
+            ErrorCode::NotFound
+        );
         let other = Answer { always: false, ..answer.clone() };
-        assert_eq!(inbox.answer_with(&id, &other, "Allowed", |_, _| panic!("different payload persisted")).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(inbox.answer_with(&id, &other, "Allowed", |_, _, _| panic!("different payload persisted")).unwrap_err().code, ErrorCode::NotFound);
     }
 }
 
@@ -262,7 +360,7 @@ fn consumption_between_the_publication_check_and_request_open_keeps_exact_retrie
             &attempted,
             &encode_answer(&attempted).unwrap(),
             Some(&receipt),
-            |_, _| panic!("a reply consumed during the retry must not persist again"),
+            |_, _, _| panic!("a reply consumed during the retry must not persist again"),
             |path| {
                 // The initial publication check already found no answer. Complete a real
                 // writer and waiter before the retry's safe request open can find the entry.
@@ -293,7 +391,7 @@ fn consuming_an_answer_between_metadata_and_read_does_not_leave_a_false_read_err
         craft_anything_platform::fs::read_file_capped(path, MAX_ANSWER_BYTES)
     });
     assert_eq!(read.expect("a consumed answer is absent rather than an unreadable retained answer"), None);
-    assert_eq!(inbox.answer_with(&id, &answer, "Blue", |_, _| panic!("the delivered reply persisted again")).unwrap(), submission);
+    assert_eq!(inbox.answer_with(&id, &answer, "Blue", |_, _, _| panic!("the delivered reply persisted again")).unwrap(), submission);
 
     #[cfg(unix)]
     {
@@ -328,8 +426,8 @@ fn publication_pairs_a_changed_retry_with_its_current_submission() {
         let id = question(&inbox, "Which colour?");
         assert!(
             inbox
-                .answer_with(&id, &reply("Blue"), "Earlier words", |request, submission| {
-                    feed::record_submission(&ws, request, "Earlier words", submission)?;
+                .answer_with(&id, &reply("Blue"), "Earlier words", |request, submission, guard| {
+                    feed::record_submission(&ws, request, "Earlier words", submission, guard.unwrap())?;
                     Err(ToolError::new(ErrorCode::FileError, "The caller could not finish saving."))
                 })
                 .is_err()
@@ -372,13 +470,13 @@ fn an_accepted_save_finishes_before_cancellation_or_allows_withdrawal_on_failure
             let writing_ws = ws.clone();
             let writing_id = id.clone();
             let writing = scope.spawn(move || {
-                writing_inbox.answer_with(&writing_id, &reply("Keep these words"), "Keep these words", |request, submission| {
+                writing_inbox.answer_with(&writing_id, &reply("Keep these words"), "Keep these words", |request, submission, guard| {
                     entered.send(()).unwrap();
                     ready.recv_timeout(Duration::from_secs(10)).unwrap();
                     if !succeeds {
                         return Err(ToolError::new(ErrorCode::FileError, "The save failed."));
                     }
-                    feed::record_submission(&writing_ws, request, "Keep these words", submission)
+                    feed::record_submission(&writing_ws, request, "Keep these words", submission, guard.unwrap())
                 })
             });
             saving.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -422,14 +520,14 @@ fn competing_submitters_cannot_overwrite_an_accepted_answer() {
         let writing_ws = ws.clone();
         let writing_id = id.clone();
         let first = scope.spawn(move || {
-            writing_inbox.answer_with(&writing_id, &reply("First"), "First", |request, submission| {
+            writing_inbox.answer_with(&writing_id, &reply("First"), "First", |request, submission, guard| {
                 entered.send(()).unwrap();
                 ready.recv_timeout(Duration::from_secs(10)).unwrap();
-                feed::record_submission(&writing_ws, request, "First", submission)
+                feed::record_submission(&writing_ws, request, "First", submission, guard.unwrap())
             })
         });
         saving.recv_timeout(Duration::from_secs(3)).unwrap();
-        let second = scope.spawn(|| inbox.answer_with(&id, &reply("Second"), "Second", |_, _| panic!("a competing reply was persisted")));
+        let second = scope.spawn(|| inbox.answer_with(&id, &reply("Second"), "Second", |_, _, _| panic!("a competing reply was persisted")));
         release.send(()).unwrap();
         first.join().unwrap().unwrap();
         assert_eq!(second.join().unwrap().unwrap_err().code, ErrorCode::NotFound);
@@ -457,21 +555,21 @@ fn separate_requests_keep_both_replies_when_their_writers_loaded_the_same_feed()
         let (inbox, root, first, second) = (&inbox, &ws.root, &first, &second);
         let one_events = events.clone();
         let one = scope.spawn(move || {
-            let result = inbox.answer_with(first, &reply("Blue"), "Blue", |_, submission| {
+            let result = inbox.answer_with(first, &reply("Blue"), "Blue", |_, submission, guard| {
                 feed::submitted(&mut first_feed, first, "Blue", submission);
                 one_events.send(Progress::Staged).unwrap();
                 ready_one.recv_timeout(Duration::from_secs(30)).map_err(|error| ToolError::internal(error.to_string()))?;
-                feed::save(root, &mut first_feed)
+                feed::save_reserved(root, &mut first_feed, guard.unwrap())
             });
             let _ = one_events.send(Progress::Finished(result.as_ref().map(|_| ()).map_err(ToolError::for_people)));
             result
         });
         let two = scope.spawn(move || {
-            let result = inbox.answer_with(second, &reply("Circle"), "Circle", |_, submission| {
+            let result = inbox.answer_with(second, &reply("Circle"), "Circle", |_, submission, guard| {
                 feed::submitted(&mut second_feed, second, "Circle", submission);
                 events.send(Progress::Staged).unwrap();
                 ready_two.recv_timeout(Duration::from_secs(30)).map_err(|error| ToolError::internal(error.to_string()))?;
-                feed::save(root, &mut second_feed)
+                feed::save_reserved(root, &mut second_feed, guard.unwrap())
             });
             let _ = events.send(Progress::Finished(result.as_ref().map(|_| ()).map_err(ToolError::for_people)));
             result
@@ -630,7 +728,7 @@ fn a_failed_confirmation_sync_keeps_publication_evidence_for_retry() {
     let receipt_bytes = std::fs::read(inbox.path(&id, "delivery").unwrap()).unwrap();
     assert!(inbox.submission_delivered(&id, &submission).unwrap());
     assert_eq!(inbox.answer_recorded(&ws, &id, &reply("Changed"), "Changed").unwrap_err().code, ErrorCode::NotFound);
-    inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _| panic!("ambiguous publication repeated persistence")).unwrap();
+    inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _, _| panic!("ambiguous publication repeated persistence")).unwrap();
     assert_eq!(std::fs::read(inbox.path(&id, "request").unwrap()).unwrap(), request_bytes);
     assert_eq!(std::fs::read(inbox.path(&id, "answer").unwrap()).unwrap(), answer_bytes);
     assert_eq!(std::fs::read(inbox.path(&id, "delivery").unwrap()).unwrap(), receipt_bytes);
@@ -679,7 +777,7 @@ fn a_failed_request_withdrawal_returns_no_answer_and_keeps_publication_for_retry
     let receipt_bytes = std::fs::read(&receipt_path).unwrap();
     drop((request, reservation));
     assert_eq!(inbox.answer_recorded(&ws, &id, &reply("Changed"), "Changed").unwrap_err().code, ErrorCode::NotFound);
-    inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _| panic!("the published reply must not be persisted twice")).unwrap();
+    inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _, _| panic!("the published reply must not be persisted twice")).unwrap();
     assert_eq!(std::fs::read(&request_path).unwrap(), request_bytes);
     assert_eq!(std::fs::read(&answer_path).unwrap(), answer_bytes);
     assert_eq!(std::fs::read(&receipt_path).unwrap(), receipt_bytes);
@@ -717,7 +815,7 @@ fn a_request_tombstoned_before_withdrawal_error_still_hands_out_its_answer_once(
     assert!(inbox.submission_delivered(&id, &submission).unwrap());
     drop((request, reservation));
     assert!(inbox.try_wait(&id, Duration::from_secs(30), &|| false).unwrap().is_none(), "an ended request must not hand the answer out again");
-    inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _| panic!("the consumed reply must not be persisted twice")).unwrap();
+    inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _, _| panic!("the consumed reply must not be persisted twice")).unwrap();
     assert_eq!(inbox.answer_recorded(&ws, &id, &reply("Changed"), "Changed").unwrap_err().code, ErrorCode::NotFound);
 }
 
@@ -827,7 +925,7 @@ fn unreadable_malformed_and_newer_receipts_are_left_unchanged() {
             Some(bytes) => std::fs::write(&path, bytes).unwrap(),
             None => std::fs::create_dir(&path).unwrap(),
         }
-        let error = inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _| panic!("an unreadable receipt permitted persistence")).unwrap_err();
+        let error = inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _, _| panic!("an unreadable receipt permitted persistence")).unwrap_err();
         assert!(error.remediation.is_some());
         if content.as_deref().is_some_and(|bytes| bytes.starts_with(br#"{"format"#)) {
             assert_eq!(error.code, ErrorCode::NotSupported, "inspect future versions before decoding their changed shape");
@@ -951,7 +1049,7 @@ fn oversized_requests_are_refused_before_persistence_or_publication() {
     let path = inbox.path(&id, "request").unwrap();
     let oversized = vec![b' '; MAX_REQUEST_BYTES as usize + 1];
     std::fs::write(&path, &oversized).unwrap();
-    let error = inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _| panic!("oversized request was persisted")).unwrap_err();
+    let error = inbox.answer_with(&id, &reply("Yes"), "Yes", |_, _, _| panic!("oversized request was persisted")).unwrap_err();
     assert_eq!(error.code, ErrorCode::OverLimit);
     assert_eq!(std::fs::read(&path).unwrap(), oversized);
     assert!(!inbox.path(&id, "answer").unwrap().exists());
@@ -973,7 +1071,7 @@ fn oversized_answers_are_bounded_on_read_and_rejected_before_staging_on_write() 
     assert!(!inbox.request_lock_path(&id).unwrap().exists());
     let next = question(&inbox, "A new reply?");
     let large = Answer { text: Some("x".repeat(MAX_ANSWER_BYTES as usize + 1)), ..Default::default() };
-    let error = inbox.answer_with(&next, &large, "Keep my short shown words", |_, _| panic!("oversized answer reached persistence")).unwrap_err();
+    let error = inbox.answer_with(&next, &large, "Keep my short shown words", |_, _, _| panic!("oversized answer reached persistence")).unwrap_err();
     assert_eq!(error.code, ErrorCode::OverLimit);
     assert!(!inbox.path(&next, "answer").unwrap().exists());
     assert!(!inbox.path(&next, "delivery").unwrap().exists(), "the submission was not staged");

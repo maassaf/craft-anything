@@ -135,7 +135,7 @@ pub fn ask(
         _ => {
             // An engine of its own, pointed at this project, so a build running meanwhile keeps its.
             let engine = Arc::new(Engine::new(craft_anything_engine::Session::new(settings.clone())));
-            engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+            engine.session().ext.insert(Arc::new(InboxDir::for_project(ws)));
             let host = Arc::new(ReadOnlyHost(EngineHost(engine)));
             let slot = hub.build_model(&entry)?;
             let toolsets = [Toolset::Core, Toolset::Build].into_iter().collect();
@@ -144,7 +144,7 @@ pub fn ask(
             let conv = crate::agent::ApiConversation::start_with(
                 host,
                 vec![slot],
-                LoopConfig { prices: cfg.prices.clone(), project, ..LoopConfig::default() },
+                LoopConfig { prices: cfg.prices.clone(), project, project_identity: Some(ws.identity()?.clone()), ..LoopConfig::default() },
                 toolsets,
             )?;
             (Box::new(conv), AnsweredFrom::TheFiles, None)
@@ -170,7 +170,7 @@ pub fn ask(
         // Forgotten, so later questions don't ask for it again. Not saving it isn't worth failing
         // the question over: the next build finds it missing too, forgets it and says so.
         if let Some(lost) = ws.manifest.agent_session.as_deref() {
-            let _ = forget_lost_session(&ws.root, lost);
+            let _ = forget_lost_session(ws, lost);
         }
         from = AnsweredFrom::TheFiles;
         builder_before = None;
@@ -215,8 +215,9 @@ fn bring_back_session(ws: &Workspace, entry: &crate::BackendEntry, id: &str) {
 /// does. A question may be asked while a build runs, so this reads the project again and only
 /// clears the id if it's still `lost`: a build may have saved another since. Returns whether it
 /// was cleared.
-fn forget_lost_session(root: &Path, lost: &str) -> Result<bool, ToolError> {
-    let mut now = Workspace::open(root)?;
+fn forget_lost_session(workspace: &Workspace, lost: &str) -> Result<bool, ToolError> {
+    let mut now = workspace.clone();
+    now.reload()?;
     if now.manifest.agent_session.as_deref() != Some(lost) {
         return Ok(false);
     }
@@ -495,7 +496,7 @@ mod tests {
         ws.manifest.agent_session_deep = Some(true);
         ws.manifest.last_reply = "Built it.".into();
         ws.save().unwrap();
-        assert!(forget_lost_session(&ws.root, "gone").unwrap());
+        assert!(forget_lost_session(&ws, "gone").unwrap());
         let now = Workspace::open(&ws.root).unwrap();
         assert_eq!(now.manifest.agent_session, None);
         assert_eq!(now.manifest.agent_session_deep, None, "the mode goes with the session");
@@ -504,12 +505,14 @@ mod tests {
         ws.manifest.agent_session = Some("new-from-a-build".into());
         ws.manifest.agent_session_deep = Some(false);
         ws.save().unwrap();
-        assert!(!forget_lost_session(&ws.root, "gone").unwrap());
+        assert!(!forget_lost_session(&ws, "gone").unwrap());
         let kept = Workspace::open(&ws.root).unwrap();
         assert_eq!(kept.manifest.agent_session.as_deref(), Some("new-from-a-build"));
         assert_eq!(kept.manifest.agent_session_deep, Some(false), "a session a build saved since keeps its mode");
 
-        assert!(forget_lost_session(&d.path().join("no-such-project"), "gone").is_err(), "an error, never a panic");
+        let mut missing = ws.clone();
+        missing.root = d.path().join("no-such-project");
+        assert!(forget_lost_session(&missing, "gone").is_err(), "an error, never a panic");
     }
 
     #[test]

@@ -70,13 +70,15 @@ pub struct CallOptions<'a> {
     pub consent: Consent,
     pub cancel: CancelToken,
     pub progress: &'a tool::ProgressFn,
+    /// The project selected before confirming a `project_delete` call. Other tools refuse it.
+    pub expected_project: Option<workspace::ProjectIdentity>,
 }
 
 fn no_progress(_: Progress) {}
 
 impl CallOptions<'static> {
     pub fn new(caller: Caller) -> Self {
-        CallOptions { caller, consent: Consent::NotAsked, cancel: CancelToken::default(), progress: &no_progress }
+        CallOptions { caller, consent: Consent::NotAsked, cancel: CancelToken::default(), progress: &no_progress, expected_project: None }
     }
 }
 
@@ -91,8 +93,15 @@ impl<'a> CallOptions<'a> {
         self
     }
 
+    /// Carry the original directory handle and incarnation through a delayed delete confirmation.
+    /// The registered command still checks `confirm`; this identity does not grant consent.
+    pub fn with_expected_project(mut self, project: workspace::ProjectIdentity) -> Self {
+        self.expected_project = Some(project);
+        self
+    }
+
     pub fn with_progress<'b>(self, progress: &'b tool::ProgressFn) -> CallOptions<'b> {
-        CallOptions { caller: self.caller, consent: self.consent, cancel: self.cancel, progress }
+        CallOptions { caller: self.caller, consent: self.consent, cancel: self.cancel, progress, expected_project: self.expected_project }
     }
 }
 
@@ -375,6 +384,9 @@ impl Engine {
         let spec = *self.registry.get(id).ok_or_else(|| {
             ToolError::invalid(format!("No tool named {id}")).with_remediation("List tools with `craft-anything-cli commands` or the command palette.")
         })?;
+        if opts.expected_project.is_some() && spec.id != "project_delete" {
+            return Err(ToolError::invalid("Only project_delete accepts an expected project identity."));
+        }
         // Stop works while waiting for the session, and a holder that looks stuck is an error here,
         // not a wait forever. Tools are long jobs: the label says so (they have their own deadlines).
         let cancel = opts.cancel.clone();
@@ -437,7 +449,14 @@ impl Engine {
         let run = spec.run;
         let invoke = |session: &mut Session| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut ctx = Ctx { tool: spec.id, session, cancel: opts.cancel.clone(), progress: opts.progress, caller: opts.caller };
+                let mut ctx = Ctx {
+                    tool: spec.id,
+                    session,
+                    cancel: opts.cancel.clone(),
+                    progress: opts.progress,
+                    caller: opts.caller,
+                    expected_project: opts.expected_project.as_ref(),
+                };
                 run(&mut ctx, params)
             }))
         };
@@ -709,7 +728,14 @@ mod tests {
         let e = sign_in_engine(signs_out);
         let mut s = crate::testing::session();
         let ToolOutput::Evidence(ev) = signs_out(
-            &mut Ctx { tool: tools::site_sign_in::SIGN_IN_TOOL, session: &mut s, cancel: CancelToken::default(), progress: &no_progress, caller: Caller::Cli },
+            &mut Ctx {
+                tool: tools::site_sign_in::SIGN_IN_TOOL,
+                session: &mut s,
+                cancel: CancelToken::default(),
+                progress: &no_progress,
+                caller: Caller::Cli,
+                expected_project: None,
+            },
             Value::Null,
         )
         .unwrap() else {
@@ -781,7 +807,7 @@ mod tests {
         let start = |name: &str| {
             let ws = Workspace::create(d.path(), name, "A game", TargetRef::None).unwrap();
             let run = app.for_a_run(crate::testing::session);
-            run.session().ext.insert(std::sync::Arc::new(InboxDir(ws.inbox_dir())));
+            run.session().ext.insert(std::sync::Arc::new(InboxDir::new(ws.inbox_dir())));
             (ws, run)
         };
         let ((ws_a, a), (ws_b, b)) = (start("A"), start("B"));

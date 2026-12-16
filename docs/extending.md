@@ -20,6 +20,20 @@ place to add yours. Follow `AGENTS.md` (never crash, layers, external programs t
 | A screen, a control or a size in the desktop app | `crates/ui-egui/src/` | Use the components in `widgets.rs` and the scale in `theme.rs`; a new size or colour goes into the scale, never into a screen. See [the design system](design-system.md). |
 | A UI language | `crates/ui-egui/src/i18n/` and `i18n.rs` | Add a TSV catalog and a language registry entry; preserve placeholders and run the catalog tests and `cargo xtask i18n-coverage`. See [localisation](localization.md) for scope and font setup. |
 
+## Delayed project deletion confirmation
+
+A client that asks the person before dispatching `project_delete` captures the selected
+workspace's `ProjectIdentity` when it opens that confirmation. Keep that identity, including its
+directory handle, in the confirmation and worker; pass it through
+`CallOptions::with_expected_project` on the registered command. The engine verifies that the
+requested path still belongs to that identity, then uses its workspace and the normal deletion
+reservation. Reopening the path after confirmation would adopt a replacement project.
+
+The identity does not replace `confirm: true`, and other tools reject this call option. It is an
+in-process handle, not a persisted confirmation or a new JSON token. CLI and MCP clients retain
+their existing single-call `project` plus `confirm` API. A restored UI confirmation must capture
+and confirm a project again rather than regain deletion authority from a saved path.
+
 ## Plugins: external MCP servers
 
 Any MCP server, local (stdio) or remote (Streamable HTTP), can add tools without changing code.

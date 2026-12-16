@@ -4,12 +4,13 @@
 
 use crate::i18n::{tr, trf};
 use crate::theme::{self, Tokens};
-use crate::{CraftApp, icons, widgets};
+use crate::{CraftApp, ProjectKey, icons, widgets};
 use craft_anything_ai::AgentEvent;
 use craft_anything_ai::raw::{RawEntry, RawFilter, RawKind, RawStreams};
-use craft_anything_ai::rebuild::RunEvent;
+use craft_anything_ai::rebuild::{ProjectEvent, RunEvent};
 use egui::{RichText, Ui};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
 
 /// Newest entries drawn at once; older ones stay in the record (the CLI prints them all).
 pub const SHOWN_ENTRIES: usize = 300;
@@ -30,33 +31,52 @@ pub fn build_agent(root: &Path) -> String {
     format!("Build: {name}")
 }
 
-/// Record what builds polled this frame, each project's agent events together, in order.
-pub fn record_runs(raw: &mut RawStreams, events: &[(PathBuf, RunEvent)]) {
-    let mut batch: Vec<AgentEvent> = Vec::new();
-    let mut batch_root: Option<&Path> = None;
-    let flush = |raw: &mut RawStreams, root: Option<&Path>, batch: &mut Vec<AgentEvent>| {
-        if let Some(root) = root
-            && !batch.is_empty()
-        {
-            raw.record(&build_agent(root), batch);
+/// Keep each captured project's raw history separate, including generations at one path.
+/// Names remain readable, with a suffix only when another retained stream has the same name.
+pub fn record_runs(raw: &mut RawStreams, projects: &mut HashMap<ProjectKey, String>, events: &[ProjectEvent]) {
+    let mut batch = Vec::new();
+    let mut batch_name: Option<String> = None;
+    let flush = |raw: &mut RawStreams, name: Option<&str>, batch: &mut Vec<AgentEvent>| {
+        if let Some(name) = name {
+            raw.record(name, batch);
         }
         batch.clear();
     };
-    for (root, e) in events {
-        if batch_root != Some(root.as_path()) {
-            flush(raw, batch_root, &mut batch);
-            batch_root = Some(root.as_path());
+    for update in events {
+        let Some(project) = &update.project else { continue };
+        if !matches!(&update.event, RunEvent::Agent(_) | RunEvent::Note { .. }) {
+            continue;
         }
-        match e {
-            RunEvent::Agent(a) => batch.push(a.clone()),
+        let key = ProjectKey::from(project);
+        let name = if let Some(name) = projects.get(&key) {
+            name.clone()
+        } else {
+            let base = build_agent(project.root());
+            let mut name = base.clone();
+            let mut suffix = 2;
+            while raw.get(&name).is_some() || projects.values().any(|used| used == &name) {
+                name = format!("{base} ({suffix})");
+                suffix += 1;
+            }
+            projects.insert(key, name.clone());
+            name
+        };
+        if batch_name.as_ref() != Some(&name) {
+            flush(raw, batch_name.as_deref(), &mut batch);
+            batch_name = Some(name.clone());
+        }
+        match &update.event {
+            RunEvent::Agent(event) => batch.push(event.clone()),
             RunEvent::Note { shown, .. } => {
-                flush(raw, batch_root, &mut batch);
-                raw.record_sent(&build_agent(root), shown);
+                flush(raw, batch_name.as_deref(), &mut batch);
+                raw.record_sent(&name, shown);
             }
             _ => {}
         }
     }
-    flush(raw, batch_root, &mut batch);
+    flush(raw, batch_name.as_deref(), &mut batch);
+    // RawStreams bounds the retained histories; their identity handles follow that lifetime.
+    projects.retain(|_, name| raw.get(name).is_some());
 }
 
 fn short(text: &str, max: usize) -> (&str, bool) {
@@ -181,20 +201,36 @@ mod tests {
 
     #[test]
     fn builds_running_at_once_each_get_their_own_stream() {
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+        let directory = tempfile::tempdir().unwrap();
+        let a = Workspace::create(directory.path(), "Snake", "Make a game", TargetRef::None).unwrap();
+        let b = Workspace::create(directory.path(), "Notes", "Make notes", TargetRef::None).unwrap();
         let mut raw = RawStreams::default();
-        let (a, b) = (PathBuf::from("/p/snake"), PathBuf::from("/p/notes"));
+        let mut projects = HashMap::new();
         let delta = |t: &str| RunEvent::Agent(AgentEvent::TextDelta { text: t.into() });
+        let event = |ws: &Workspace, event| ProjectEvent {
+            root: ws.root.clone(),
+            project: Some(ws.identity().unwrap().clone()),
+            run_started: None,
+            from_queue: false,
+            event,
+        };
         record_runs(
             &mut raw,
+            &mut projects,
             &[
-                (a.clone(), RunEvent::Note { shown: "make it faster".into(), pictures: Vec::new() }),
-                (a.clone(), delta("Snake ")),
-                (b.clone(), delta("Notes ")),
-                (a.clone(), delta("game.")),
-                (b.clone(), delta("app.")),
+                event(&a, RunEvent::Note { shown: "make it faster".into(), pictures: Vec::new() }),
+                event(&a, delta("Snake ")),
+                event(&b, delta("Notes ")),
+                event(&a, delta("game.")),
+                event(&b, delta("app.")),
             ],
         );
-        let texts = |root: &Path| raw.get(&build_agent(root)).map(|l| l.entries().map(|e| (e.kind, e.text.clone())).collect::<Vec<_>>()).unwrap_or_default();
+        let texts = |ws: &Workspace| {
+            raw.get(&projects[&ProjectKey::from(ws.identity().unwrap())])
+                .map(|l| l.entries().map(|e| (e.kind, e.text.clone())).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
         assert_eq!(texts(&a), vec![(RawKind::Sent, "make it faster".into()), (RawKind::Received, "Snake game.".into())]);
         assert_eq!(texts(&b), vec![(RawKind::Received, "Notes app.".into())]);
     }

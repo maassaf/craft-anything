@@ -31,8 +31,9 @@ pub fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::Metadat
     Ok((file, metadata))
 }
 
-/// Open an owner-only regular file for an OS lock, without following a symlink or creating
-/// its parent directory. A lock file's identity must remain in place while anyone may use it.
+/// Open a regular file for an OS lock, without following a symlink or creating its parent
+/// directory. New files are owner-only; existing files keep their permissions. A lock file's
+/// identity must remain in place while anyone may use it.
 /// `create` is false when the existing file itself (such as an inbox request) owns the lock.
 pub fn open_lock_file(path: &Path, create: bool) -> Result<std::fs::File, ToolError> {
     let invalid = || ToolError::invalid(format!("{} is not a regular lock file", path.display()));
@@ -60,11 +61,6 @@ pub fn open_lock_file(path: &Path, create: bool) -> Result<std::fs::File, ToolEr
     let metadata = file.metadata().map_err(|error| ToolError::io(path.display(), error))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(invalid());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|error| ToolError::io(path.display(), error))?;
     }
     Ok(file)
 }

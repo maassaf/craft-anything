@@ -3,6 +3,23 @@
 Third-party material bundled with Craft Anything, file by file. Rust crates are pulled from
 crates.io under their own licences (see `Cargo.lock`) and are not listed here.
 
+## Project lifecycle coordination
+
+`same-file` 1.0.6 is used unmodified from crates.io to retain and compare filesystem identity
+across Unix and Windows. Source: [BurntSushi/same-file](https://github.com/BurntSushi/same-file/tree/1.0.6),
+authored by Andrew Gallant and contributors, under Unlicense OR MIT. `getrandom` 0.3.4 is
+used unmodified for operating-system randomness in new project generations. Source:
+[rust-random/getrandom](https://github.com/rust-random/getrandom/tree/v0.3.4), The Rand Project
+Developers, under MIT OR Apache-2.0. Both versions were already in `Cargo.lock`; this change
+adds direct engine use. The full licence texts are included in the release licence bundle
+described in `docs/licences.md`. No upstream source was copied into this repository.
+
+The lifecycle, stale-writer, delayed-command and interrupted-copy regression inputs in
+`crates/engine/src/workspace/lifecycle.rs` and the corresponding AI tests are original
+synthetic manifests, text files, messages and scripted tool replies generated inline by
+the committed tests under MIT OR Apache-2.0. They contain no external project data or model
+responses.
+
 ## Website-language regression inputs
 
 The literal requests and JSON captures in `crates/ai/src/rebuild/kinds/website_language.rs`,

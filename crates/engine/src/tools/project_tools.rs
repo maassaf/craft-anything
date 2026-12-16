@@ -312,7 +312,7 @@ pub struct UsageResetParams {
 fn project_usage_reset(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: UsageResetParams = parse_params(params)?;
     let ws = open(&p.project)?;
-    let aside = ProjectUsage::reset(&ws.root)?;
+    let aside = ProjectUsage::reset_project(ws.identity()?)?;
     Ok(ToolOutput::Value(json!({"project": ws.root.display().to_string(), "set_aside": aside.display().to_string(), "usage": ws.usage().known()})))
 }
 
@@ -375,12 +375,20 @@ pub struct DeleteParams {
     pub confirm: bool,
 }
 
-fn project_delete(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+fn project_delete(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: DeleteParams = parse_params(params)?;
     if !p.confirm {
         return Err(ToolError::invalid("Deleting a project can't be undone.").with_remediation("Pass confirm: true to delete it."));
     }
-    let ws = open(&p.project)?;
+    // A delayed UI confirmation must keep the project the person selected. Opening the
+    // path afresh would adopt a replacement before delete's reservation could detect it.
+    let ws = match ctx.expected_project {
+        Some(project) => {
+            project.check_read(&p.project)?;
+            project.workspace()?
+        }
+        None => open(&p.project)?,
+    };
     let kept = ws.manifest.app_in_root || !ws.manifest.start_files.is_empty();
     ws.delete()?;
     Ok(ToolOutput::Value(json!({"deleted": p.project, "your_files_kept": kept})))
@@ -872,7 +880,7 @@ fn project_show(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
 fn project_inbox_answer(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: AnswerParams = parse_params(params)?;
     let ws = open(&p.project)?;
-    let inbox = Inbox::new(ws.inbox_dir());
+    let inbox = Inbox::for_project(&ws, ws.inbox_dir());
     // An approval lets the builder do what the person is asked about (spend past the budget,
     // publish, run code), so only the person answers one. A request that has ended reports why
     // when answered below.
@@ -1005,6 +1013,91 @@ mod tests {
         );
         let err = e.call("project_build_finish", json!({"project": d.path().join("nope")}), CallOptions::new(Caller::Cli)).unwrap_err();
         assert!(err.message.contains("isn't a project folder"), "{err:?}");
+    }
+
+    #[test]
+    fn delete_confirmation_keeps_a_replacement_in_the_same_project_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let original = Workspace::create(d.path(), "Original", "Keep the selected project", TargetRef::None).unwrap();
+        let root = original.root.clone();
+        let selected = original.identity().unwrap().clone();
+        original.delete().unwrap();
+        let replacement = Workspace::create_at(&root, "Replacement", "Never selected", TargetRef::None, None).unwrap();
+        std::fs::create_dir_all(replacement.app_dir()).unwrap();
+        let output = replacement.app_dir().join("keep.txt");
+        std::fs::write(&output, b"replacement output").unwrap();
+        let manifest = std::fs::read(root.join(crate::workspace::MANIFEST)).unwrap();
+        let e = Engine::new(crate::testing::session());
+        let progress = |_: crate::Progress| {};
+        let result = e.call(
+            "project_delete",
+            json!({"project": root, "confirm": true}),
+            CallOptions::new(Caller::Ui).with_expected_project(selected).with_progress(&progress),
+        );
+        assert_eq!(std::fs::read(&output).unwrap(), b"replacement output", "the delayed confirmation must not delete the replacement");
+        assert_eq!(std::fs::read(root.join(crate::workspace::MANIFEST)).unwrap(), manifest);
+        assert_eq!(result.unwrap_err().code, ErrorCode::FileChanged);
+        assert!(replacement.reserve().is_ok(), "the replacement is still active");
+    }
+
+    #[test]
+    fn delete_confirmation_keeps_a_replaced_directory_with_identical_legacy_manifest() {
+        let d = tempfile::tempdir().unwrap();
+        let original = Workspace::create(d.path(), "Legacy", "Original words", TargetRef::None).unwrap();
+        let root = original.root.clone();
+        let mut manifest = original.manifest.clone();
+        manifest.version = 7;
+        manifest.generation = None;
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        std::fs::write(root.join(crate::workspace::MANIFEST), &bytes).unwrap();
+        std::fs::remove_dir_all(original.inbox_dir()).unwrap();
+        let selected = Workspace::open(&root).unwrap().identity().unwrap().clone();
+        let kept = d.path().join("kept-original");
+        std::fs::rename(&root, &kept).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(crate::workspace::MANIFEST), &bytes).unwrap();
+        let e = Engine::new(crate::testing::session());
+        let result = e.call("project_delete", json!({"project": root, "confirm": true}), CallOptions::new(Caller::Ui).with_expected_project(selected));
+        assert_eq!(std::fs::read(root.join(crate::workspace::MANIFEST)).unwrap(), bytes, "matching manifest fields must not adopt a different directory");
+        assert_eq!(std::fs::read(kept.join(crate::workspace::MANIFEST)).unwrap(), bytes);
+        assert!(!root.join("inbox").exists(), "the stale confirmation must not initialize the replacement's reservation");
+        assert_eq!(result.unwrap_err().code, ErrorCode::FileChanged);
+    }
+
+    #[test]
+    fn delete_confirmation_rejects_a_different_path_and_other_tools() {
+        let d = tempfile::tempdir().unwrap();
+        let selected = Workspace::create(d.path(), "Selected", "Selected words", TargetRef::None).unwrap();
+        let other = Workspace::create(d.path(), "Other", "Other words", TargetRef::None).unwrap();
+        let identity = selected.identity().unwrap().clone();
+        let e = Engine::new(crate::testing::session());
+        let wrong_path =
+            e.call("project_delete", json!({"project": other.root, "confirm": true}), CallOptions::new(Caller::Ui).with_expected_project(identity.clone()));
+        assert_eq!(wrong_path.unwrap_err().code, ErrorCode::FileChanged);
+        assert!(selected.root.join(crate::workspace::MANIFEST).is_file());
+        assert!(other.root.join(crate::workspace::MANIFEST).is_file());
+        let wrong_tool =
+            e.call("project_rename", json!({"project": selected.root, "name": "Not confirmed"}), CallOptions::new(Caller::Ui).with_expected_project(identity));
+        assert_eq!(wrong_tool.unwrap_err().code, ErrorCode::BadInput);
+        assert_eq!(Workspace::open(&selected.root).unwrap().manifest.name, "Selected");
+    }
+
+    #[test]
+    fn delete_confirmation_still_requires_confirm_and_keeps_single_call_clients_working() {
+        for captured in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let selected = Workspace::create(d.path(), "Selected", "Selected words", TargetRef::None).unwrap();
+            let e = Engine::new(crate::testing::session());
+            let options = || {
+                if captured { CallOptions::new(Caller::Ui).with_expected_project(selected.identity().unwrap().clone()) } else { CallOptions::new(Caller::Cli) }
+            };
+            let unconfirmed = e.call("project_delete", json!({"project": selected.root}), options());
+            assert_eq!(unconfirmed.unwrap_err().code, ErrorCode::BadInput);
+            assert!(selected.root.join(crate::workspace::MANIFEST).is_file());
+            let deleted = e.call("project_delete", json!({"project": selected.root, "confirm": true}), options()).unwrap().to_json();
+            assert_eq!(deleted["result"]["deleted"], json!(selected.root));
+            assert!(!selected.root.join(crate::workspace::MANIFEST).exists());
+        }
     }
 
     #[test]

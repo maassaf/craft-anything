@@ -375,6 +375,7 @@ fn cut_middle(s: &str, most: usize) -> String {
 #[derive(Debug)]
 pub(super) struct ActivityFile {
     root: PathBuf,
+    owner: Option<Result<craft_anything_engine::workspace::ProjectIdentity, ToolError>>,
     file: Option<std::fs::File>,
     written: u64,
     /// A write failed and that was said: the run isn't told again for each line.
@@ -382,8 +383,13 @@ pub(super) struct ActivityFile {
 }
 
 impl ActivityFile {
-    pub(super) fn new(root: &Path) -> ActivityFile {
-        ActivityFile { root: root.to_path_buf(), file: None, written: 0, told: false }
+    pub(super) fn for_project(ws: &Workspace) -> ActivityFile {
+        ActivityFile { root: ws.root.clone(), owner: Some(ws.identity().cloned()), file: None, written: 0, told: false }
+    }
+
+    #[cfg(test)]
+    fn new(root: &Path) -> ActivityFile {
+        ActivityFile { root: root.to_path_buf(), owner: None, file: None, written: 0, told: false }
     }
 
     fn open(&mut self) -> std::io::Result<&mut std::fs::File> {
@@ -407,6 +413,13 @@ impl ActivityFile {
         if lines.is_empty() {
             return Ok(());
         }
+        let _project = self
+            .owner
+            .as_ref()
+            .map(|owner| {
+                owner.as_ref().map_err(|error| std::io::Error::other(error.message.clone()))?.reserve().map_err(|error| std::io::Error::other(error.message))
+            })
+            .transpose()?;
         if self.written >= LOG_LIMIT {
             self.file = None;
             self.written = 0;
@@ -657,6 +670,24 @@ mod tests {
         let now = std::fs::read_to_string(d.path().join(ACTIVITY_LOG)).unwrap();
         assert!(now.contains("after") && !now.contains("second run"));
         assert_eq!(read_log(&d.path().join("nowhere"), 0, 10).unwrap().1, 0, "no log yet is no lines");
+    }
+
+    #[test]
+    fn an_old_activity_file_cannot_append_or_rotate_a_replacements_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(directory.path(), "Old", "Old request", TargetRef::None, None).unwrap();
+        let activity = Activity::new(Vec::new());
+        let line = ActivityLine { at: Duration::ZERO, kind: LineKind::Note, text: "Old run's line".into() };
+        let mut file = ActivityFile::for_project(&old);
+        file.append(std::slice::from_ref(&line), &activity);
+        old.delete().unwrap();
+        let current = Workspace::create_at(directory.path(), "Current", "Current request", TargetRef::None, None).unwrap();
+        std::fs::write(current.root.join(ACTIVITY_LOG), b"Current run's log\n").unwrap();
+        file.append(std::slice::from_ref(&line), &activity);
+        file.written = LOG_LIMIT;
+        file.append(&[line], &activity);
+        assert_eq!(std::fs::read(current.root.join(ACTIVITY_LOG)).unwrap(), b"Current run's log\n");
+        assert!(!current.root.join(ACTIVITY_LOG_OLD).exists(), "stale rotation must not move a replacement project's log");
     }
 
     #[test]

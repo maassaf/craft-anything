@@ -27,6 +27,7 @@ pub use website::{WebVisualCheck, WebsiteKind};
 use super::check::build_check;
 use super::*;
 use craft_anything_engine::tools::standin_tools;
+use craft_anything_engine::workspace::ProjectGuard;
 
 /// What a kind is recognised from: the person's words, the target and the stack (when chosen).
 pub struct DetectCx<'a> {
@@ -130,8 +131,14 @@ pub trait TargetKind: Send + Sync {
     }
     /// Keep explicit requirements from requests reaching the builder, in delivery order. An
     /// empty slice initializes a legacy project without overwriting a saved later choice.
-    fn record_requests(&self, _ws: &mut Workspace, _requests: &[&str]) -> Result<(), ToolError> {
-        Ok(())
+    fn record_requests(&self, ws: &mut Workspace, requests: &[&str]) -> Result<(), ToolError> {
+        let guard = ws.reserve_exclusive()?;
+        self.record_requests_reserved(ws, requests, &guard)
+    }
+    /// Implement request effects here, using the caller's guard instead of reserving again.
+    fn record_requests_reserved(&self, ws: &mut Workspace, _requests: &[&str], guard: &ProjectGuard) -> Result<(), ToolError> {
+        ws.identity()?.check_read(&ws.root)?;
+        guard.check_exclusive(ws.identity()?)
     }
     /// The result can't be photographed from outside, so the builder screenshots its own.
     fn self_screenshots(&self) -> bool {

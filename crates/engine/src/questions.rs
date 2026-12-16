@@ -4,8 +4,8 @@
 //! marks what it told the builder.
 
 use crate::inbox::now_ms;
-use crate::workspace::Workspace;
-use craft_anything_evidence::ToolError;
+use crate::workspace::{ProjectGuard, Workspace};
+use craft_anything_evidence::{ErrorCode, ToolError};
 use craft_anything_platform::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::PoisonError;
@@ -69,6 +69,11 @@ pub fn mark_told(ws: &Workspace, told: &[AskedQuestion]) -> Result<(), ToolError
     set_told(ws, told, true)
 }
 
+/// A delivery transaction already owns its project reservation.
+pub fn mark_told_reserved(ws: &Workspace, told: &[AskedQuestion], guard: &ProjectGuard) -> Result<(), ToolError> {
+    set_told_reserved(ws, told, true, guard)
+}
+
 /// Forget that the builder was told these: the conversation that was told them is gone, so the
 /// next run tells them again.
 pub fn mark_untold(ws: &Workspace, these: &[AskedQuestion]) -> Result<(), ToolError> {
@@ -76,8 +81,15 @@ pub fn mark_untold(ws: &Workspace, these: &[AskedQuestion]) -> Result<(), ToolEr
 }
 
 fn set_told(ws: &Workspace, these: &[AskedQuestion], told: bool) -> Result<(), ToolError> {
+    let project = ws.reserve()?;
+    set_told_reserved(ws, these, told, &project)
+}
+
+fn set_told_reserved(ws: &Workspace, these: &[AskedQuestion], told: bool, guard: &ProjectGuard) -> Result<(), ToolError> {
+    ws.identity()?.check_directory(&ws.root)?;
+    guard.check(ws.identity()?)?;
     let _alone = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut items = load(ws);
+    let mut items = load_checked(ws)?;
     let mut changed = false;
     for item in items.iter_mut().filter(|q| these.iter().any(|t| t.at_ms == q.at_ms && t.question == q.question)) {
         item.told = told;
@@ -95,20 +107,36 @@ struct File {
 
 /// A project's questions, oldest first; none when there are none or the file can't be read.
 pub fn load(ws: &Workspace) -> Vec<AskedQuestion> {
-    let Ok(bytes) = std::fs::read(ws.root.join(QUESTIONS_FILE)) else { return Vec::new() };
+    load_checked(ws).unwrap_or_default()
+}
+
+/// Mutations must not mistake a failed read or changed project for an empty history. Missing
+/// files and, for compatibility, malformed JSON still count as empty; other failures propagate.
+fn load_checked(ws: &Workspace) -> Result<Vec<AskedQuestion>, ToolError> {
+    let identity = ws.identity()?;
+    identity.check_read(&ws.root)?;
+    let path = ws.root.join(QUESTIONS_FILE);
+    let read = craft_anything_platform::fs::read_file_capped(&path, u64::MAX);
+    identity.check_read(&ws.root)?;
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
     match serde_json::from_slice::<File>(&bytes) {
-        Ok(f) => f.items,
+        Ok(f) => Ok(f.items),
         Err(e) => {
             log::warn!("the questions of {} couldn't be read: {e}", ws.root.display());
-            Vec::new()
+            Ok(Vec::new())
         }
     }
 }
 
 /// Keep one more.
 pub fn add(ws: &Workspace, asked: AskedQuestion) -> Result<(), ToolError> {
+    let _project = ws.reserve()?;
     let _alone = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut items = load(ws);
+    let mut items = load_checked(ws)?;
     items.push(asked);
     let extra = items.len().saturating_sub(KEPT);
     items.drain(..extra);
@@ -148,6 +176,90 @@ mod tests {
         std::fs::write(ws.root.join(QUESTIONS_FILE), "not json").unwrap();
         mark_told(&ws, &[asked("q", 0)]).unwrap();
         assert_eq!(std::fs::read_to_string(ws.root.join(QUESTIONS_FILE)).unwrap(), "not json");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_history_cannot_hold_a_project_reservation() {
+        use std::os::unix::fs::FileTypeExt as _;
+        use std::time::Duration;
+        const FIXTURE: &str = "CRAFT_TEST_QUESTIONS_FIFO_ROOT";
+        if let Some(root) = std::env::var_os(FIXTURE) {
+            let ws = Workspace::open(std::path::Path::new(&root)).unwrap();
+            let path = ws.root.join(QUESTIONS_FILE);
+            craft_anything_platform::Process::new("mkfifo").args([path.as_os_str()]).timeout(Duration::from_secs(2)).run_checked().unwrap();
+
+            assert_eq!(add(&ws, asked("where", 0)).unwrap_err().code, ErrorCode::BadInput);
+            assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_fifo(), "a rejected history must not be overwritten");
+            ws.save().unwrap();
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(directory.path(), "Project", "A website", TargetRef::None).unwrap();
+        craft_anything_platform::Process::new(std::env::current_exe().unwrap())
+            .args(["--exact", "questions::tests::a_pipe_history_cannot_hold_a_project_reservation", "--test-threads=1"])
+            .env(FIXTURE, &ws.root)
+            .timeout(Duration::from_secs(5))
+            .stdout_cap(64 * 1024)
+            .stderr_cap(64 * 1024)
+            .run_checked()
+            .expect("a question update must reject a pipe and release its project reservation");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adding_a_question_preserves_history_when_the_file_cannot_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Snake", "a snake game", TargetRef::None).unwrap();
+        let mut history = vec![asked("where", 0), asked("why", 1)];
+        for question in &history {
+            add(&ws, question.clone()).unwrap();
+        }
+        let path = ws.root.join(QUESTIONS_FILE);
+        let before = std::fs::read(&path).unwrap();
+        let saved = d.path().join("saved-questions");
+        std::fs::create_dir(&saved).unwrap();
+        let saved_history = saved.join(QUESTIONS_FILE);
+        std::fs::rename(&path, &saved_history).unwrap();
+        // Reading a directory fails even as root; an atomic write could replace this symlink.
+        std::os::unix::fs::symlink(&saved, &path).unwrap();
+        let next = asked("what next", 2);
+        assert!(add(&ws, next.clone()).is_err(), "adding a question must fail when the existing questions cannot be read");
+        assert_eq!(std::fs::read_link(&path).unwrap(), saved);
+        assert_eq!(std::fs::read(&saved_history).unwrap(), before);
+        assert!(load(&ws).is_empty(), "display remains usable when the questions cannot be read");
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&saved_history, &path).unwrap();
+        assert_eq!(load(&ws), history);
+        add(&ws, next.clone()).unwrap();
+        history.push(next);
+        assert_eq!(load(&ws), history, "retrying keeps every previous answer before the new one");
+    }
+
+    #[test]
+    fn marking_questions_reports_read_failure_and_preserves_history() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Snake", "a snake game", TargetRef::None).unwrap();
+        let mut history = vec![asked("where", 0), asked("why", 1)];
+        for question in &history {
+            add(&ws, question.clone()).unwrap();
+        }
+        let path = ws.root.join(QUESTIONS_FILE);
+        let before = std::fs::read(&path).unwrap();
+        let saved = d.path().join("saved-questions.json");
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(mark_told(&ws, &history[..1]).is_err(), "marking a question must fail when the existing questions cannot be read");
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read(&saved).unwrap(), before);
+
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&saved, &path).unwrap();
+        assert_eq!(load(&ws), history, "a failed delivery must leave the original questions untold");
+        mark_told(&ws, &history[..1]).unwrap();
+        history[0].told = true;
+        assert_eq!(load(&ws), history, "retrying marks only the delivered question");
     }
 
     /// Kept before the mode was recorded: it may have come from inside the original.

@@ -274,8 +274,8 @@ impl TargetKind for WebsiteKind {
         super::website_language::brief(cx.ws)
     }
 
-    fn record_requests(&self, ws: &mut Workspace, requests: &[&str]) -> Result<(), ToolError> {
-        super::website_language::record(ws, requests)
+    fn record_requests_reserved(&self, ws: &mut Workspace, requests: &[&str], guard: &ProjectGuard) -> Result<(), ToolError> {
+        super::website_language::record(ws, requests, guard)
     }
 
     fn checks(&self, ws: &Workspace) -> Vec<Box<dyn Check>> {

@@ -123,7 +123,10 @@ fn open_project(app: &mut CraftApp, folder: &std::path::Path) {
 /// own files: then the folder isn't used (nothing of theirs is ever replaced).
 fn choose(app: &mut CraftApp, choice: ExistingFiles) {
     let Some(folder) = app.state.make.folder.clone() else { return };
-    let clash = workspace::clashes(&folder, choice);
+    let clash = match workspace::clashes(&folder, choice) {
+        Ok(clash) => clash,
+        Err(error) => return app.toast(error.for_people(), true),
+    };
     if clash.is_empty() {
         let d = &mut app.state.make;
         d.existing = Some(choice);
@@ -282,6 +285,42 @@ mod tests {
         let mut app = demo::app(engine);
         app.settings.projects_dir = Some(default_projects.to_path_buf());
         app
+    }
+
+    #[test]
+    fn a_busy_folder_preserves_its_selection_without_calling_its_inbox_personal_content() {
+        use craft_anything_engine::workspace::ExistingFiles;
+
+        let directory = tempfile::tempdir().unwrap();
+        let project = Workspace::create(directory.path(), "Notes", "A reserved folder", TargetRef::None).unwrap();
+        std::fs::write(project.root.join("notes.txt"), b"personal notes").unwrap();
+        project.clone().delete().unwrap();
+        let lock = craft_anything_platform::fs::open_lock_file(&project.inbox_dir().join("project.lock"), false).unwrap();
+        lock.lock().unwrap();
+        let mut app = make_app(directory.path(), Vec::new());
+        app.state.make.folder = Some(project.root.clone());
+        app.state.make.folder_files = Some((vec!["notes.txt".into()], 1));
+        app.state.make.existing = Some(ExistingFiles::Edit);
+        super::choose(&mut app, ExistingFiles::StartFrom);
+        super::picked(&mut app, project.root.clone());
+        assert_eq!(app.state.make.folder.as_ref(), Some(&project.root), "contention leaves the selected folder available for retry");
+        assert_eq!(app.state.make.folder_files, Some((vec!["notes.txt".into()], 1)));
+        assert_eq!(app.state.make.existing, Some(ExistingFiles::Edit), "the failed inspection cannot change the chosen treatment of the person's files");
+        assert!(app.state.toasts.iter().all(|(text, error)| *error && text.contains("Another operation")));
+        assert!(!app.state.toasts.iter().any(|(text, _)| text.contains("move those out")));
+        drop(lock);
+        super::choose(&mut app, ExistingFiles::StartFrom);
+        assert_eq!(app.state.make.existing, Some(ExistingFiles::StartFrom), "retry succeeds when the same reservation is free");
+        assert_eq!(std::fs::read(project.root.join("notes.txt")).unwrap(), b"personal notes");
+
+        let personal = directory.path().join("personal");
+        std::fs::create_dir_all(personal.join("inbox")).unwrap();
+        std::fs::write(personal.join("inbox/note.txt"), b"not Craft's inbox").unwrap();
+        app.state.make.folder = Some(personal.clone());
+        super::choose(&mut app, ExistingFiles::Edit);
+        assert!(app.state.make.folder.is_none(), "an unknown inbox still clashes");
+        assert!(app.state.toasts.last().is_some_and(|(text, error)| *error && text.contains("inbox") && text.contains("move those out")));
+        assert_eq!(std::fs::read(personal.join("inbox/note.txt")).unwrap(), b"not Craft's inbox");
     }
 
     /// #2340: clicking "Stop listing" on the active external project (or the listed parent folder

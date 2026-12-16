@@ -675,9 +675,9 @@ pub fn ago(ms: u64) -> String {
 /// part-way: the app or the computer closed), or the one it saved. (label, text, fill).
 pub fn status_shown(app: &CraftApp, ws: &craft_anything_engine::workspace::Workspace, t: &Tokens) -> (&'static str, egui::Color32, egui::Color32) {
     let s = ws.manifest.status;
-    let (label, look) = if app.asking.contains(&ws.root) {
+    let (label, look) = if ws.identity().is_ok_and(|project| app.asking.contains(&crate::ProjectKey::from(project))) {
         ("Needs you", Status::NeedsYou)
-    } else if app.runs.position(&ws.root).is_some() {
+    } else if app.queue_position_for(ws).is_some() {
         ("Waiting", s)
     } else if crate::project::interrupted(app, ws) {
         ("Interrupted", Status::NeedsYou)

@@ -996,6 +996,8 @@ pub struct Builder {
     pub investigation: Option<PathBuf>,
     /// Where questions and approvals for the person go.
     pub inbox: PathBuf,
+    /// The project this command was prepared for, including a delayed local MCP startup.
+    pub inbox_generation: Option<String>,
 }
 
 /// Our MCP server for `spec`, in the run's mode whatever the saved settings say; a builder's lists
@@ -1005,6 +1007,9 @@ fn mcp_for(spec: &CliSpec, remote: bool) -> McpCommand {
         Some(b) => McpCommand::local_or_remote(remote, b.investigation.clone(), Some(b.inbox.clone())),
         None => McpCommand::local_or_remote(remote, spec.project.clone(), None),
     };
+    if !remote && let Some(generation) = spec.builder.as_ref().and_then(|builder| builder.inbox_generation.as_ref()) {
+        mcp.args.extend(["--inbox-generation".into(), generation.clone()]);
+    }
     mcp.args.push(if spec.deep { "--deep" } else { "--clean-room" }.into());
     if spec.deep && spec.builder.is_some() {
         mcp.args.push("--all-tools".into());
@@ -1189,16 +1194,22 @@ impl CliConversation {
         self.session.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn send_prompt(&mut self, text: &str, retry: bool) {
-        if self.busy.swap(true, Ordering::SeqCst) {
-            let _ = self.tx.send(AgentEvent::Error {
-                message: "Still working on the last message.".into(),
-                remediation: Some("Wait for it to finish or press stop.".into()),
-                log: None,
-            });
-            return;
+    fn send_prompt(&mut self, text: &str, retry: bool, report_refusal: bool) -> Result<(), ToolError> {
+        self.send_prompt_until(text, retry, report_refusal, None)
+    }
+
+    fn send_prompt_until(&mut self, text: &str, retry: bool, report_refusal: bool, cancel: Option<&CancelToken>) -> Result<(), ToolError> {
+        if let Some(cancel) = cancel {
+            cancel.check()?;
         }
-        self.stop.reset();
+        if self.busy.swap(true, Ordering::SeqCst) {
+            let error = ToolError::invalid("Still working on the last message.").with_remediation("Wait for it to finish or press stop.");
+            if report_refusal {
+                let _ = self.tx.send(AgentEvent::Error { message: error.message.clone(), remediation: error.remediation.clone(), log: None });
+            }
+            return Err(error);
+        }
+        self.stop = cancel.cloned().map(Stop::for_tool).unwrap_or_default();
         self.lost.store(false, Ordering::SeqCst);
         self.empty.store(false, Ordering::SeqCst);
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -1211,21 +1222,45 @@ impl CliConversation {
             empty: self.empty.clone(),
         };
         let text = text.to_string();
+        let (accepted, acceptance) = std::sync::mpsc::channel();
+        let accepted = (!report_refusal).then_some(accepted);
         let spawned = std::thread::Builder::new().name("ai-cli".into()).spawn(move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_cli(&spec, &text, retry, &tx, &stop, &state))).unwrap_or_else(|_| {
-                let _ = tx.send(AgentEvent::Error { message: "The agent runner hit a bug and stopped safely.".into(), remediation: None, log: None });
-                nothing_done(&spec.config.name)
-            });
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_cli(&spec, &text, retry, &tx, &stop, &state, accepted.as_ref())))
+                .unwrap_or_else(|_| {
+                    let _ = tx.send(AgentEvent::Error { message: "The agent runner hit a bug and stopped safely.".into(), remediation: None, log: None });
+                    nothing_done(&spec.config.name)
+                });
             end_turn(&busy, done, |e| {
                 let _ = tx.send(e);
             });
+            // A refusal disconnects only after its error and end-of-turn events are ready.
+            drop(accepted);
         });
         if spawned.is_err() {
-            let _ = self.tx.send(AgentEvent::Error { message: "Couldn't start a worker thread.".into(), remediation: None, log: None });
-            end_turn(&self.busy, nothing_done(&self.spec.config.name), |e| {
-                let _ = self.tx.send(e);
-            });
+            let error = ToolError::internal("Couldn't start a worker thread.");
+            self.busy.store(false, Ordering::SeqCst);
+            if report_refusal {
+                let _ = self.tx.send(AgentEvent::Error { message: error.message.clone(), remediation: None, log: None });
+                let _ = self.tx.send(nothing_done(&self.spec.config.name));
+            }
+            return Err(error);
         }
+        if !report_refusal && acceptance.recv().is_err() {
+            // Checked callers retain their prompt until the native process accepts it.
+            // Local validation and spawn failures leave no stale events for a later turn.
+            let events: Vec<_> = self.rx.try_iter().collect();
+            let code = if self.stop.is_stopped() { ErrorCode::Cancelled } else { ErrorCode::ProgramFailed };
+            let error = events.into_iter().find_map(|event| match event {
+                AgentEvent::Error { message, remediation, .. } => {
+                    let mut error = ToolError::new(code, message);
+                    error.remediation = remediation;
+                    Some(error)
+                }
+                _ => None,
+            });
+            return Err(error.unwrap_or_else(|| ToolError::new(code, "The agent stopped before it could accept the message.")));
+        }
+        Ok(())
     }
 }
 
@@ -1318,7 +1353,7 @@ const RESULT_GRACE: Duration = Duration::from_secs(5);
 /// send once the conversation can take the next message. The session it reports is kept for the
 /// next message; one it was asked to continue but doesn't have is forgotten and flagged in
 /// `state.lost` before the error that says so is sent.
-fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, stop: &Stop, state: &RunState) -> AgentEvent {
+fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, stop: &Stop, state: &RunState, accepted: Option<&Sender<()>>) -> AgentEvent {
     let RunState { session, verified, lost, failure, empty } = state;
     let name = spec.config.name.clone();
     let agent = spec.config.model.clone();
@@ -1383,11 +1418,16 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
                 // a program updated in place is seen.
                 let mut v = verified.lock().unwrap_or_else(PoisonError::into_inner);
                 if *v != Some(true) {
-                    *v = verify_flags(adapter.process(&program), help, needed);
+                    let cancelled = stop.clone();
+                    *v = verify_flags(adapter.process(&program).cancel_when(move || cancelled.is_stopped()), help, needed);
                 }
                 *v
             }
         };
+        if stop.is_stopped() {
+            let _ = tx.send(AgentEvent::Status { text: "Stopped.".into() });
+            return nothing_done(&name);
+        }
         let ok = checked == Some(true);
         if !ok && adapter.plain_fallback() {
             let _ = tx.send(AgentEvent::Status {
@@ -1580,7 +1620,12 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     if adapter.prompt_on_stdin() {
         proc = proc.stdin_bytes(adapter.stdin_text(&preamble, text));
     }
-    let result = proc.run();
+    let result = proc.spawn().and_then(|process| {
+        if let Some(accepted) = accepted {
+            let _ = accepted.send(());
+        }
+        process.wait()
+    });
     let p = parser.lock().unwrap_or_else(PoisonError::into_inner);
     if p.session_missing {
         // The id it reported is the one it couldn't find: the next message starts a new session.
@@ -1830,7 +1875,15 @@ impl FailureContext {
 
 impl Conversation for CliConversation {
     fn retry(&mut self, text: &str) {
-        self.send_prompt(text, true);
+        let _ = self.send_prompt(text, true, true);
+    }
+
+    fn try_retry(&mut self, text: &str) -> Result<(), ToolError> {
+        self.send_prompt(text, true, false)
+    }
+
+    fn try_retry_until(&mut self, text: &str, cancel: &CancelToken) -> Result<(), ToolError> {
+        self.send_prompt_until(text, true, false, Some(cancel))
     }
 
     fn last_failure(&self) -> Option<TurnFailure> {
@@ -1856,7 +1909,15 @@ impl Conversation for CliConversation {
     /// and the conversation takes the next message before that's sent: whoever reads it may send
     /// the next message at once (a session that wasn't there is followed by a fresh start).
     fn send(&mut self, text: &str) {
-        self.send_prompt(text, false);
+        let _ = self.send_prompt(text, false, true);
+    }
+
+    fn try_send(&mut self, text: &str) -> Result<(), ToolError> {
+        self.send_prompt(text, false, false)
+    }
+
+    fn try_send_until(&mut self, text: &str, cancel: &CancelToken) -> Result<(), ToolError> {
+        self.send_prompt_until(text, false, false, Some(cancel))
     }
 
     fn poll(&mut self) -> Vec<AgentEvent> {
@@ -1885,6 +1946,216 @@ impl Drop for CliConversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_cli_submissions_reject_busy_work_without_queueing_turn_events() {
+        let config =
+            BackendConfig { name: "Fixture".into(), kind: crate::BackendKind::AgentCli, model: "codex".into(), base_url: None, ssh_host: None, enabled: true };
+        let mut conversation = CliConversation::new(CliSpec::new(config, BackendOptions::default(), false, None));
+        conversation.busy.store(true, Ordering::SeqCst);
+        for retry in [false, true] {
+            let result = if retry { conversation.try_retry("request") } else { conversation.try_send("request") };
+            assert_eq!(result.unwrap_err().code, ErrorCode::BadInput);
+            assert!(conversation.poll().is_empty(), "a checked busy refusal must not leave a turn event behind");
+            assert!(conversation.is_busy(), "the original work remains busy");
+            if retry {
+                conversation.retry("event-only retry");
+            } else {
+                conversation.send("event-only send");
+            }
+            assert!(matches!(conversation.poll().as_slice(), [AgentEvent::Error { .. }]), "event-only callers receive exactly one refusal");
+            assert!(conversation.is_busy());
+        }
+    }
+
+    #[test]
+    fn checked_cli_submissions_wait_for_local_validation_and_process_creation() {
+        struct CheckedAgent {
+            refuse_arguments: bool,
+        }
+        impl AgentAdapter for CheckedAgent {
+            fn ids(&self) -> &'static [&'static str] {
+                &["checked-fixture"]
+            }
+            fn args(&self, _: &ArgsCx) -> Vec<String> {
+                Vec::new()
+            }
+            fn check_argv(&self, _: &str, _: &[String]) -> Result<(), ToolError> {
+                if self.refuse_arguments {
+                    Err(ToolError::invalid("The fixture prompt is too large.").with_remediation("Shorten this request."))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for refuse_arguments in [true, false] {
+            for retry in [false, true] {
+                let config = BackendConfig {
+                    name: "Fixture".into(),
+                    kind: crate::BackendKind::AgentCli,
+                    model: "checked-fixture".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                };
+                let options = BackendOptions { command: Some(dir.path().join("missing-fixture-program").display().to_string()), ..Default::default() };
+                let mut spec = CliSpec::new(config, options, false, Some(dir.path().to_path_buf()));
+                spec.adapters.register(Arc::new(CheckedAgent { refuse_arguments }));
+                let mut conversation = CliConversation::new(spec);
+                let result = if retry { conversation.try_retry("request") } else { conversation.try_send("request") };
+                let error = result.expect_err("starting a worker is not acceptance by the native agent");
+                if refuse_arguments {
+                    assert_eq!(error.message, "The fixture prompt is too large.");
+                    assert_eq!(error.remediation.as_deref(), Some("Shorten this request."));
+                } else {
+                    assert!(error.message.contains("missing-fixture-program"), "{}", error.message);
+                }
+                assert!(!conversation.is_busy());
+                assert!(conversation.poll().is_empty(), "a checked refusal leaves no turn events for a later request");
+                if retry {
+                    conversation.retry("event-only request");
+                } else {
+                    conversation.send("event-only request");
+                }
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                let mut events = Vec::new();
+                loop {
+                    events.extend(conversation.poll());
+                    if events.iter().any(|event| matches!(event, AgentEvent::TurnDone { .. })) {
+                        break;
+                    }
+                    assert!(std::time::Instant::now() < until, "the local refusal finishes its event-only turn");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::Error { .. })).count(), 1);
+                assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::TurnDone { .. })).count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn checked_cli_submissions_accept_a_running_process_before_its_turn_ends() {
+        struct RunningAgent(PathBuf);
+        impl AgentAdapter for RunningAgent {
+            fn ids(&self) -> &'static [&'static str] {
+                &["checked-running-fixture"]
+            }
+            fn args(&self, _: &ArgsCx) -> Vec<String> {
+                Vec::new()
+            }
+            fn streams_json(&self) -> bool {
+                false
+            }
+            fn process(&self, _: &str) -> Process {
+                Process::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "cli_agents::tests::checked_cli_submission_child", "--nocapture"])
+                    .env("CRAFT_CHECKED_CLI_CHILD", &self.0)
+            }
+        }
+        for retry in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = BackendConfig {
+                name: "Fixture".into(),
+                kind: crate::BackendKind::AgentCli,
+                model: "checked-running-fixture".into(),
+                base_url: None,
+                ssh_host: None,
+                enabled: true,
+            };
+            let mut spec = CliSpec::new(config, BackendOptions::default(), false, Some(dir.path().to_path_buf()));
+            spec.adapters.register(Arc::new(RunningAgent(dir.path().to_path_buf())));
+            let mut conversation = CliConversation::new(spec);
+            if retry {
+                conversation.try_retry("request").unwrap();
+            } else {
+                conversation.try_send("request").unwrap();
+            }
+            assert!(conversation.is_busy(), "checked acceptance does not wait for the child to finish its turn");
+            std::fs::write(dir.path().join("release"), b"finish the turn").unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let mut events = Vec::new();
+            loop {
+                events.extend(conversation.poll());
+                if events.iter().any(|event| matches!(event, AgentEvent::TurnDone { .. })) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < until, "the accepted child finishes");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(events.iter().any(|event| matches!(event, AgentEvent::TextDelta { text } if text.contains("Accepted fixture request"))));
+            assert!(!events.iter().any(|event| matches!(event, AgentEvent::Error { .. })));
+        }
+    }
+
+    #[test]
+    fn checked_cli_preflight_observes_the_builds_cancellation_before_acceptance() {
+        struct WaitingHelp(PathBuf);
+        impl AgentAdapter for WaitingHelp {
+            fn ids(&self) -> &'static [&'static str] {
+                &["checked-help-fixture"]
+            }
+            fn args(&self, _: &ArgsCx) -> Vec<String> {
+                Vec::new()
+            }
+            fn required_flags(&self) -> (&'static [&'static str], &'static [&'static str]) {
+                (&[], &["fixture-required-flag"])
+            }
+            fn process(&self, _: &str) -> Process {
+                Process::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "cli_agents::tests::checked_cli_submission_child", "--nocapture"])
+                    .env("CRAFT_CHECKED_CLI_CHILD", &self.0)
+            }
+        }
+        for retry in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = BackendConfig {
+                name: "Fixture".into(),
+                kind: crate::BackendKind::AgentCli,
+                model: "checked-help-fixture".into(),
+                base_url: None,
+                ssh_host: None,
+                enabled: true,
+            };
+            let mut spec = CliSpec::new(config, BackendOptions::default(), false, Some(dir.path().to_path_buf()));
+            spec.adapters.register(Arc::new(WaitingHelp(dir.path().to_path_buf())));
+            let mut conversation = CliConversation::new(spec);
+            let cancel = CancelToken::default();
+            let stopping = cancel.clone();
+            let (finished, result) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let answer = if retry { conversation.try_retry_until("request", &stopping) } else { conversation.try_send_until("request", &stopping) };
+                let _ = finished.send((answer, conversation));
+            });
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !dir.path().join("started").exists() {
+                assert!(std::time::Instant::now() < until, "the real help process starts before cancellation");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel.cancel();
+            // The helper has not produced help or accepted a prompt. Cancellation must release
+            // the checked caller while that helper is still waiting, before its ten-second cap.
+            let answer = result.recv_timeout(Duration::from_secs(5));
+            std::fs::write(dir.path().join("release"), b"release on either result").unwrap();
+            worker.join().unwrap();
+            let (answer, mut conversation) = answer.expect("Pause interrupts checked preflight without waiting for help");
+            assert_eq!(answer.unwrap_err().code, ErrorCode::Cancelled);
+            assert!(!conversation.is_busy());
+            assert!(conversation.poll().is_empty(), "a cancelled local refusal must not leave events for the next turn");
+        }
+    }
+
+    #[test]
+    fn checked_cli_submission_child() {
+        let Some(root) = std::env::var_os("CRAFT_CHECKED_CLI_CHILD").map(PathBuf::from) else { return };
+        std::fs::write(root.join("started"), b"child is running").unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !root.join("release").exists() {
+            assert!(std::time::Instant::now() < until, "the accepted child is released by its caller");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("Accepted fixture request");
+    }
 
     /// #721: Codex's desktop app keeps its CLI in `bin/<build>/codex.exe` and moves it on every
     /// update; a backend set to the old path kept failing on a file that was gone.
@@ -3214,7 +3485,11 @@ mod tests {
         assert!(!["Read", "Glob", "Grep"].iter().any(|t| allowed.contains(&t.to_string())), "every read goes through the approval tool: {allowed:?}");
         let spec = |deep, builder: bool| CliSpec {
             deep,
-            builder: builder.then(|| Builder { investigation: None, inbox: PathBuf::from("/p/inbox") }),
+            builder: builder.then(|| Builder {
+                investigation: None,
+                inbox: PathBuf::from("/p/inbox"),
+                inbox_generation: Some("0123456789abcdef0123456789abcdef".into()),
+            }),
             ..CliSpec::new(
                 BackendConfig {
                     name: "Claude".into(),
@@ -3235,6 +3510,13 @@ mod tests {
         // A chat's server runs in the chat's mode too, whatever was saved.
         assert!(args(true, false).contains(&"--deep".to_string()) && !args(true, false).contains(&"--all-tools".to_string()));
         assert!(args(false, false).contains(&"--clean-room".to_string()));
+        let local = mcp_for(&spec(true, true), false);
+        assert!(local.args.windows(2).any(|args| args == ["--inbox-generation", "0123456789abcdef0123456789abcdef"]));
+        let remote = mcp_for(&spec(true, true), true);
+        assert!(!remote.args.contains(&"--inbox-generation".into()) && remote.notes.is_none());
+        let built = build_args(adapter_for("claude-code").as_ref(), &BackendOptions::default(), "build it", "PRE", &local, None, Access::Build);
+        let settings = &built[built.iter().position(|arg| arg == "--settings").unwrap() + 1];
+        assert!(settings.contains("--inbox-generation 0123456789abcdef0123456789abcdef"), "the notes hook must carry the same original project generation");
     }
 
     #[test]
@@ -3912,7 +4194,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             let options = BackendOptions { command: Some(program.display().to_string()), timeout_secs: Some(20), ..Default::default() };
             let mut spec = CliSpec::new(config, options, false, Some(dir.path().to_path_buf()));
             spec.preamble = Some(preamble.into());
-            spec.builder = Some(Builder { investigation: None, inbox: dir.path().join("inbox") });
+            spec.builder = Some(Builder { investigation: None, inbox: dir.path().join("inbox"), inbox_generation: None });
             let mut c = CliConversation::new(spec);
             c.send(&prompt);
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -4371,7 +4653,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
                 };
                 let mut spec = CliSpec::new(config, BackendOptions::default(), false, Some(PathBuf::from("/p/investigation")));
                 spec.deep = deep;
-                spec.builder = builder.then(|| Builder { investigation: Some(PathBuf::from("/p/investigation")), inbox: PathBuf::from("/p/inbox") });
+                spec.builder = builder.then(|| Builder {
+                    investigation: Some(PathBuf::from("/p/investigation")),
+                    inbox: PathBuf::from("/p/inbox"),
+                    inbox_generation: None,
+                });
                 spec.targets = vec![TargetContext { path: PathBuf::from("/p/original.bin"), sha256: "0".repeat(64), kind: TargetKind::Elf, raw: None }];
                 let mcp = mcp_for(&spec, true);
                 assert_eq!(mcp.command, "craft-anything-cli", "the remote PATH's");
@@ -4464,7 +4750,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             let spec = CliSpec::new(config, options, false, None);
             let (sender, receiver) = std::sync::mpsc::channel();
             let state = RunState { session: Arc::default(), verified: Arc::default(), lost: Arc::default(), failure: Arc::default(), empty: Arc::default() };
-            let done = run_cli(&spec, "hello", false, &sender, &Stop::default(), &state);
+            let done = run_cli(&spec, "hello", false, &sender, &Stop::default(), &state, None);
             let mut output: Vec<_> = receiver.try_iter().collect();
             output.push(done);
             assert!(matches!(&output[..], [AgentEvent::Error { message, .. }, AgentEvent::TurnDone { .. }] if message.contains("local ACP")));
@@ -4501,7 +4787,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             spec.adapters.register(Arc::new(AcpOnlyAgent(guidance)));
             let (sender, receiver) = std::sync::mpsc::channel();
             let state = RunState { session: Arc::default(), verified: Arc::default(), lost: Arc::default(), failure: Arc::default(), empty: Arc::default() };
-            let done = run_cli(&spec, "hello", false, &sender, &Stop::default(), &state);
+            let done = run_cli(&spec, "hello", false, &sender, &Stop::default(), &state, None);
             let mut output: Vec<_> = receiver.try_iter().collect();
             output.push(done);
             let [AgentEvent::Error { remediation: Some(fix), .. }, AgentEvent::TurnDone { .. }] = output.as_slice() else { panic!("{output:?}") };

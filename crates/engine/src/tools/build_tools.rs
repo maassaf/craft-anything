@@ -627,7 +627,7 @@ mod tests {
         let mut s = crate::testing::session();
         let dir = s.config_dir();
         let ws = Workspace::create(&dir, "Snake", "A snake game", TargetRef::None).unwrap();
-        s.ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        s.ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
         (dir, ws, Engine::new(s))
     }
 
@@ -766,7 +766,7 @@ mod tests {
         for i in 0..MAX_ENTRIES + 10 {
             std::fs::write(d.path().join("vendor").join(format!("f{i:04}.txt")), b"x").unwrap();
         }
-        s.ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        s.ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
         let e = Engine::new(s);
 
         let list = call(&e, "build_files_list", json!({})).unwrap();
@@ -811,7 +811,7 @@ mod tests {
         std::fs::create_dir_all(ws.capture_dir()).unwrap();
         std::fs::write(ws.capture_dir().join("README.md"), "evidence\n").unwrap();
         assert!(ws.is_own_record(&ws.capture_dir().join("README.md")), "capture is an own record");
-        s.ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        s.ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
         let e = Engine::new(s);
 
         let capture = call(&e, "build_files_list", json!({"path": "capture"})).unwrap();

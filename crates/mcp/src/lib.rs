@@ -607,9 +607,9 @@ impl Server {
     /// about again (#563: it was asked every time, whatever was chosen).
     fn ask_consent(&self, name: &str, why: &str, token: &CancelToken) -> Result<Option<bool>, ToolError> {
         let Some(dir) = self.engine.session().ext.get::<craft_anything_engine::inbox::InboxDir>() else { return Ok(None) };
-        let inbox = craft_anything_engine::inbox::Inbox::new(dir.0.clone());
+        let inbox = dir.inbox.clone();
         let kind = format!("tool:{name}");
-        let mut project = dir.0.parent().and_then(|root| craft_anything_engine::workspace::Workspace::open(root).ok());
+        let mut project = inbox.workspace()?;
         if project.as_ref().is_some_and(|p| p.manifest.allowed_actions.contains(&kind)) {
             return Ok(Some(true));
         }

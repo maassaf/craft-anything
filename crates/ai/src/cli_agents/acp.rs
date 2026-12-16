@@ -11,6 +11,7 @@ use super::{McpCommand, display_for};
 use crate::model::Stop;
 use crate::{AgentEvent, Conversation, FailureKind, TurnFailure};
 use craft_anything_engine::tools::interaction_tools::CommandShell;
+use craft_anything_evidence::{ErrorCode, ToolError};
 use craft_anything_platform::sync::Mutex;
 use craft_anything_platform::{RunningProcess, StdinMode};
 use serde_json::{Value, json};
@@ -972,21 +973,23 @@ impl AcpConversation {
         Ok(())
     }
 
-    fn with_core(&mut self, f: impl FnOnce(&mut AcpCore) -> Vec<Out>) {
+    fn with_core(&mut self, f: impl FnOnce(&mut AcpCore) -> Vec<Out>) -> bool {
         let mut g = self.lock();
         if let Some(s) = g.as_mut() {
             let outs = f(&mut s.core);
             s.apply(outs, &self.shared, &self.tx, &self.busy);
+            s.stdin.is_some()
+        } else {
+            false
         }
     }
-    fn send_prompt(&mut self, text: &str, retry: bool) {
+    fn send_prompt(&mut self, text: &str, retry: bool, report_refusal: bool) -> Result<(), ToolError> {
         if self.busy.swap(true, Ordering::SeqCst) {
-            let _ = self.tx.send(AgentEvent::Error {
-                message: "Still working on the last message.".into(),
-                remediation: Some("Wait for it to finish or press stop.".into()),
-                log: None,
-            });
-            return;
+            let error = ToolError::invalid("Still working on the last message.").with_remediation("Wait for it to finish or press stop.");
+            if report_refusal {
+                let _ = self.tx.send(AgentEvent::Error { message: error.message.clone(), remediation: error.remediation.clone(), log: None });
+            }
+            return Err(error);
         }
         self.failure = None;
         let running = self.proc.as_mut().is_some_and(|p| !p.is_finished());
@@ -995,21 +998,36 @@ impl AcpConversation {
             if let Err(e) = self.spawn() {
                 self.busy.store(false, Ordering::SeqCst);
                 self.failure = Some(TurnFailure::from_process(&e));
-                let _ = self.tx.send(AgentEvent::Error { message: e.message, remediation: e.remediation, log: None });
-                let _ = self.tx.send(AgentEvent::TurnDone {
-                    backend: self.backend.clone(),
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    tokens_unknown: true,
-                    cost_usd: None,
-                    cost_is_estimate: false,
-                });
-                return;
+                if report_refusal {
+                    let _ = self.tx.send(AgentEvent::Error { message: e.message.clone(), remediation: e.remediation.clone(), log: None });
+                    let _ = self.tx.send(AgentEvent::TurnDone {
+                        backend: self.backend.clone(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tokens_unknown: true,
+                        cost_usd: None,
+                        cost_is_estimate: false,
+                    });
+                }
+                return Err(e);
             }
         }
+        let result = self.queue_prompt(text, retry);
+        if report_refusal && let Err(error) = &result {
+            let _ = self.tx.send(AgentEvent::Error { message: error.message.clone(), remediation: error.remediation.clone(), log: None });
+            let _ = self.tx.send(super::nothing_done(&self.backend));
+        }
+        result
+    }
+
+    fn queue_prompt(&mut self, text: &str, retry: bool) -> Result<(), ToolError> {
         let text = format!("{}{text}", self.preamble);
         let continuation = retry.then(|| format!("{}{}", self.preamble, crate::failure::CONTINUE_TURN));
-        self.with_core(|c| c.queue_prompt(&text, continuation));
+        if !self.with_core(|c| c.queue_prompt(&text, continuation)) {
+            self.busy.store(false, Ordering::SeqCst);
+            return Err(ToolError::new(ErrorCode::EngineMissing, "The agent session is no longer running."));
+        }
+        Ok(())
     }
 }
 
@@ -1019,11 +1037,19 @@ impl Conversation for AcpConversation {
     }
 
     fn send(&mut self, text: &str) {
-        self.send_prompt(text, false);
+        let _ = self.send_prompt(text, false, true);
+    }
+
+    fn try_send(&mut self, text: &str) -> Result<(), ToolError> {
+        self.send_prompt(text, false, false)
     }
 
     fn retry(&mut self, text: &str) {
-        self.send_prompt(text, true);
+        let _ = self.send_prompt(text, true, true);
+    }
+
+    fn try_retry(&mut self, text: &str) -> Result<(), ToolError> {
+        self.send_prompt(text, true, false)
     }
 
     fn session_id(&self) -> Option<String> {
@@ -1106,6 +1132,46 @@ impl Drop for AcpConversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_acp_submissions_report_busy_startup_and_closed_input_refusals() {
+        let mcp = McpCommand { command: "not-started".into(), args: Vec::new(), notes: None };
+        let mut conversation = AcpConversation::new("Fixture", "copilot", "not-started".into(), Vec::new(), PathBuf::new(), mcp, None);
+        for retry in [false, true] {
+            conversation.busy.store(true, Ordering::SeqCst);
+            let result = if retry { conversation.try_retry("request") } else { conversation.try_send("request") };
+            assert_eq!(result.unwrap_err().code, ErrorCode::BadInput);
+            assert!(conversation.poll().is_empty(), "a checked busy refusal must not leak turn events");
+            if retry {
+                conversation.retry("event-only retry");
+            } else {
+                conversation.send("event-only send");
+            }
+            assert!(matches!(conversation.poll().as_slice(), [AgentEvent::Error { .. }]));
+
+            conversation.busy.store(false, Ordering::SeqCst);
+            conversation.validation_error = Some(ToolError::invalid("Fixture startup refusal."));
+            let result = if retry { conversation.try_retry("request") } else { conversation.try_send("request") };
+            assert_eq!(result.unwrap_err().message, "Fixture startup refusal.");
+            assert!(!conversation.poll().iter().any(|event| matches!(event, AgentEvent::Error { .. } | AgentEvent::TurnDone { .. })));
+            assert!(!conversation.is_busy());
+            assert!(conversation.proc.is_none());
+            if retry {
+                conversation.retry("event-only retry");
+            } else {
+                conversation.send("event-only send");
+            }
+            let events = conversation.poll();
+            assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::Error { .. })).count(), 1);
+            assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::TurnDone { .. })).count(), 1);
+
+            conversation.busy.store(true, Ordering::SeqCst);
+            *conversation.lock() = Some(Shared { core: core(None), stdin: None, stderr: VecDeque::new(), approver: None });
+            assert_eq!(conversation.queue_prompt("request", retry).unwrap_err().code, ErrorCode::EngineMissing);
+            assert!(conversation.poll().is_empty(), "closed input refuses the hand-off without a stale completion event");
+            assert!(!conversation.is_busy());
+        }
+    }
 
     #[test]
     fn copilot_uses_stdio_acp() {
@@ -1678,7 +1744,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt
 
         let mut deep = super::super::CliSpec::new(grok_config(), quiet, false, None);
         deep.deep = true;
-        deep.builder = Some(super::super::Builder { investigation: None, inbox: std::env::temp_dir() });
+        deep.builder = Some(super::super::Builder { investigation: None, inbox: std::env::temp_dir(), inbox_generation: None });
         let Some(build) = super::super::acp_for(&deep) else { panic!("a deep build is allowed") };
         assert!(build.access_error.is_none() && build.validation_error.is_none());
         assert_eq!(build.args, ["agent", "--no-leader", "stdio"]);

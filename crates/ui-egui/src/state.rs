@@ -416,8 +416,14 @@ pub enum Modal {
     },
     /// A new name for the project in this folder.
     Rename(PathBuf),
-    /// Delete the project in this folder? (Asked, since it can't be undone.)
-    Delete(PathBuf),
+    /// Delete the project that was shown when confirmation opened, even if its path changes.
+    Delete {
+        root: PathBuf,
+        name: String,
+        /// A restored modal cannot authorize a deletion without a fresh confirmation.
+        #[serde(skip)]
+        project: Option<craft_anything_engine::workspace::ProjectIdentity>,
+    },
     /// Pin the open project's build: frozen or light (`UiState::pin_draft`).
     Pin,
     /// A new name for a pin (project folder, pin id).

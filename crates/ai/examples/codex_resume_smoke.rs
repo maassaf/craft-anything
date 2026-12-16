@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut spec = CliSpec::new(config, options, false, Some(dir.path().to_path_buf()));
-    spec.builder = Some(Builder { investigation: None, inbox: dir.path().join("inbox") });
+    spec.builder = Some(Builder { investigation: None, inbox: dir.path().join("inbox"), inbox_generation: None });
     spec.preamble = Some("This is a bounded adapter smoke check. Only perform the requested actions in the working folder. ".into());
     let mut c = CliConversation::new(spec.clone());
     if std::env::args().nth(2).as_deref() == Some("--missing-thread") {

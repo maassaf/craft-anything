@@ -370,7 +370,7 @@ mod tests {
         );
         // Deep build: Clean room is refused, because Grok's native reads never ask.
         spec.deep = true;
-        spec.builder = Some(super::super::Builder { investigation: Some(root.clone()), inbox: root.join("inbox") });
+        spec.builder = Some(super::super::Builder { investigation: Some(root.clone()), inbox: root.join("inbox"), inbox_generation: None });
         let mut conv = super::super::builder_conversation(spec, approver);
         conv.send(
             "Do exactly these two things in this folder, then stop. First call the craft-anything MCP tool core_session_show and no other MCP server. Then run this shell command and no other command: mkdir grok-live-marker",

@@ -138,6 +138,9 @@ pub struct Tag {
     pub retry: bool,
     pub held: Duration,
     pub project: Option<PathBuf>,
+    /// The captured build owner, kept until recording finishes. A path alone cannot authorize
+    /// writing into a project that was deleted or replaced while its request was in flight.
+    pub project_identity: Option<craft_anything_engine::workspace::ProjectIdentity>,
 }
 
 impl Tag {
@@ -205,6 +208,7 @@ pub struct Call {
 struct Sent {
     record: AiRequest,
     project: Option<PathBuf>,
+    project_identity: Option<craft_anything_engine::workspace::ProjectIdentity>,
     sent: Instant,
     shown: Shown,
     stop: Option<Stop>,
@@ -241,7 +245,7 @@ impl Call {
             table.newest = Some(record.backend.clone());
             let stop = c.stop.cloned();
             let shown = table.show(&record.backend, Progress::NoReply, sent, stop.clone());
-            Box::new(Sent { record, project: c.tag.project.clone(), sent, shown, stop })
+            Box::new(Sent { record, project: c.tag.project.clone(), project_identity: c.tag.project_identity.clone(), sent, shown, stop })
         });
         Call { open }
     }
@@ -311,7 +315,7 @@ impl Call {
 
     fn close(&mut self, result: RequestResult) {
         let Some(open) = self.open.take() else { return };
-        let Sent { mut record, project, sent, shown, .. } = *open;
+        let Sent { mut record, project, project_identity, sent, shown, .. } = *open;
         drop(shown);
         record.result = result;
         record.total_ms = millis(sent.elapsed());
@@ -320,9 +324,44 @@ impl Call {
         table.finished.push_front(record.clone());
         table.finished.truncate(KEPT);
         drop(table);
-        if let Some(root) = project {
+        if let Some(identity) = project_identity {
+            // Reserve only for the final write, never while waiting for the backend. An old
+            // build still appears in the live table but cannot recreate or adopt another project.
+            keep_project_request(identity, record);
+        } else if let Some(root) = project {
             ai_requests::record(&root, &record);
         }
+    }
+}
+
+/// A copy can briefly own the project after the request has finished. Retain that final record
+/// in this process until the same owner is writable; a gone owner never falls back to its path.
+fn keep_project_request(identity: craft_anything_engine::workspace::ProjectIdentity, record: AiRequest) {
+    let save = move || {
+        let _project = identity.reserve()?;
+        ai_requests::record(identity.root(), &record);
+        Ok::<(), ToolError>(())
+    };
+    match save() {
+        Ok(()) => {}
+        Err(error) if error.code == ErrorCode::TimedOut => {
+            let worker = std::thread::Builder::new().name("request-journal".into()).spawn(move || {
+                loop {
+                    match save() {
+                        Ok(()) => break,
+                        Err(error) if error.code == ErrorCode::TimedOut => continue,
+                        Err(error) => {
+                            log::warn!("couldn't keep a deferred project request: {}", error.message);
+                            break;
+                        }
+                    }
+                }
+            });
+            if let Err(error) = worker {
+                log::warn!("couldn't retain the pending request journal entry: {error}");
+            }
+        }
+        Err(error) => log::warn!("couldn't keep a project request: {}", error.message),
     }
 }
 

@@ -414,9 +414,16 @@ impl AgentAdapter for Plain {
 /// Claude Code settings with one PostToolUse hook, run after every tool call: our CLI hands over
 /// the notes waiting in `dir` (`craft-anything-cli builder-notes <dir>`). Paths use forward
 /// slashes and quotes so the hook's shell reads them the same on every platform.
-pub fn notes_hook_settings(cli: &str, dir: &std::path::Path) -> String {
+pub fn notes_hook_settings(cli: &str, dir: &std::path::Path, generation: Option<&str>) -> String {
     let fwd = |s: &str| s.replace('\\', "/");
-    let command = format!("\"{}\" builder-notes \"{}\"", fwd(cli), fwd(&dir.display().to_string()));
+    let mut command = format!("\"{}\" builder-notes \"{}\"", fwd(cli), fwd(&dir.display().to_string()));
+    if let Some(generation) = generation {
+        // A local command carries only the validated hexadecimal identity or legacy marker.
+        // An invalid caller-supplied token remains a failing expectation, never shell syntax.
+        let token =
+            if generation == "legacy" || (generation.len() == 32 && generation.bytes().all(|byte| byte.is_ascii_hexdigit())) { generation } else { "invalid" };
+        command.push_str(&format!(" --inbox-generation {token}"));
+    }
     json!({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}}).to_string()
 }
 
@@ -565,7 +572,10 @@ impl AgentAdapter for ClaudeCode {
         }
         if let Some(dir) = cx.mcp.notes.as_deref().filter(|_| cx.builder) {
             // After every tool call, notes the person added meanwhile reach the model as context.
-            a.extend(["--settings".into(), notes_hook_settings(&cx.mcp.command, dir)]);
+            a.extend([
+                "--settings".into(),
+                notes_hook_settings(&cx.mcp.command, dir, cx.mcp.args.windows(2).find(|args| args[0] == "--inbox-generation").map(|args| args[1].as_str())),
+            ]);
         }
         a.extend(["--strict-mcp-config".into(), "--mcp-config".into(), mcp_json, "--allowedTools".into(), format!("mcp__{MCP_NAME}__*")]);
         if cx.builder && cx.reads_checked {

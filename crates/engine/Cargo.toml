@@ -30,6 +30,9 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 regex = { workspace = true }
 dirs = "6"
+# Bind project handles to their original directory and give new projects clock-independent identities.
+same-file = "1.0.6"
+getrandom = "0.3.4"
 # Browser (Chrome DevTools Protocol) client: hand-rolled WebSocket framing needs only a SHA-1 and
 # base64 for the loopback handshake. All pure Rust.
 base64 = "0.22"

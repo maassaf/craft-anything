@@ -46,7 +46,21 @@ pub fn ensure_dir(root: &Path) -> Result<PathBuf, ToolError> {
 /// The session's inbox folder (kept in `Session::ext`). Set by `mcp --inbox <dir>` or by the
 /// workflow that runs the in-process agent.
 #[derive(Debug, Clone)]
-pub struct InboxDir(pub PathBuf);
+pub struct InboxDir {
+    pub inbox: Inbox,
+}
+
+impl InboxDir {
+    /// A freshly requested standalone/CLI inbox. Project workflows preserve their existing
+    /// workspace identity with `for_project`, rather than rebinding a path later.
+    pub fn new(dir: PathBuf) -> Self {
+        Self { inbox: Inbox::new(dir) }
+    }
+
+    pub fn for_project(ws: &crate::workspace::Workspace) -> Self {
+        Self { inbox: Inbox::for_project(ws, ws.inbox_dir()) }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +123,26 @@ impl Answer {
 #[derive(Debug, Clone)]
 pub struct Inbox {
     dir: PathBuf,
+    owner: Option<InboxProject>,
+}
+
+#[derive(Debug, Clone)]
+struct InboxProject {
+    root: PathBuf,
+    identity: Result<crate::workspace::ProjectIdentity, ToolError>,
+}
+
+impl InboxProject {
+    fn new(root: &Path, identity: Result<crate::workspace::ProjectIdentity, ToolError>) -> Self {
+        let root = identity
+            .as_ref()
+            .map_or_else(|_| crate::workspace::real_path(root).unwrap_or_else(|| crate::workspace::normalized(root)), |identity| identity.root().to_path_buf());
+        Self { root, identity }
+    }
+
+    fn identity(&self) -> Result<&crate::workspace::ProjectIdentity, ToolError> {
+        self.identity.as_ref().map_err(Clone::clone)
+    }
 }
 
 pub(crate) enum SubmissionStatus {
@@ -240,7 +274,118 @@ fn retry_wait_read(error: &ToolError, since: &mut Option<Instant>) -> bool {
 
 impl Inbox {
     pub fn new(dir: impl Into<PathBuf>) -> Inbox {
-        Inbox { dir: dir.into() }
+        let mut dir = crate::workspace::absolute(&dir.into());
+        let owner = dir.parent().filter(|_| dir.file_name().is_some_and(|name| name == "inbox")).and_then(|root| {
+            let identity = match std::fs::symlink_metadata(root.join(crate::workspace::MANIFEST)) {
+                Ok(_) => Some(crate::workspace::Workspace::open(root).and_then(|ws| ws.identity().cloned())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => match std::fs::symlink_metadata(dir.join(crate::workspace::lifecycle::RECORD)) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    _ => Some(Err(crate::workspace::lifecycle::changed())),
+                },
+                Err(error) => Some(Err(ToolError::io(root.display(), error))),
+            };
+            identity.map(|identity| InboxProject::new(root, identity))
+        });
+        if let Some(owner) = &owner
+            && let Ok(identity) = owner.identity()
+        {
+            dir = identity.root().join("inbox");
+        }
+        Inbox { dir, owner }
+    }
+
+    /// Bind even a nested inbox to the workspace that created the task, never a later project
+    /// found at the same pathname. A display-only or out-of-root workspace cannot write.
+    pub fn for_project(ws: &crate::workspace::Workspace, dir: impl Into<PathBuf>) -> Inbox {
+        let dir = crate::workspace::normalized(&dir.into());
+        let mut owner = ws.identity().cloned();
+        let mapped = owner.as_ref().ok().and_then(|identity| {
+            dir.strip_prefix(crate::workspace::normalized(&ws.root))
+                .or_else(|_| dir.strip_prefix(identity.root()))
+                .ok()
+                .map(|relative| identity.root().join(relative))
+        });
+        if owner.is_ok() && mapped.is_none() {
+            owner = Err(ToolError::invalid("The inbox is outside its project."));
+        }
+        let dir = mapped.unwrap_or(dir);
+        Inbox { dir, owner: Some(InboxProject::new(&ws.root, owner)) }
+    }
+
+    fn reserve(&self) -> Result<Option<crate::workspace::ProjectGuard>, ToolError> {
+        self.owner.as_ref().map(|owner| owner.identity().and_then(|identity| identity.reserve())).transpose()
+    }
+
+    fn reserve_waiting(&self, interrupted: &dyn Fn() -> Result<(), ToolError>) -> Result<Option<crate::workspace::ProjectGuard>, ToolError> {
+        self.owner.as_ref().map(|owner| owner.identity().and_then(|identity| identity.reserve_waiting(interrupted))).transpose()
+    }
+
+    fn check_reservation(&self, guard: Option<&crate::workspace::ProjectGuard>) -> Result<(), ToolError> {
+        if let Some(owner) = &self.owner {
+            let identity = owner.identity()?;
+            let guard = guard.ok_or_else(crate::workspace::lifecycle::changed)?;
+            guard.check(identity)?;
+            self.check_directory_components(identity)?;
+        }
+        Ok(())
+    }
+
+    fn check_directory_components(&self, identity: &crate::workspace::ProjectIdentity) -> Result<(), ToolError> {
+        let relative = self.dir.strip_prefix(identity.root()).map_err(|_| ToolError::invalid("The inbox is outside its project."))?;
+        let mut path = identity.root().to_path_buf();
+        for component in relative.components() {
+            path.push(component);
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if !crate::workspace::lifecycle::ordinary_directory(&metadata) => {
+                    return Err(ToolError::invalid("The inbox path contains a linked or non-directory entry."));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(ToolError::io(path.display(), error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Current choices from the project this inbox was originally attached to. A stale
+    /// inbox must not adopt the preferences or permissions of a replacement project.
+    pub fn workspace(&self) -> Result<Option<crate::workspace::Workspace>, ToolError> {
+        self.owner.as_ref().map(|owner| owner.identity().and_then(|identity| identity.workspace())).transpose()
+    }
+
+    /// The captured owner, without reopening the pathname or adopting a replacement project.
+    pub fn project_identity(&self) -> Result<Option<&crate::workspace::ProjectIdentity>, ToolError> {
+        self.owner.as_ref().map(InboxProject::identity).transpose()
+    }
+
+    /// The selected owner remains known even when its manifest could not supply an identity.
+    pub fn project_root(&self) -> Option<&Path> {
+        self.owner.as_ref().map(|owner| owner.root.as_path())
+    }
+
+    /// A short compound inbox operation, bound to the task's original project. The callback
+    /// must not acquire another project reservation or wait for the person's answer.
+    pub fn with_reservation<T>(&self, operation: impl FnOnce(&Path) -> Result<T, ToolError>) -> Result<T, ToolError> {
+        let project = self.reserve()?;
+        self.check_reservation(project.as_ref())?;
+        operation(&self.dir)
+    }
+
+    /// Check a local builder's serialized expectation before attaching its MCP session. New
+    /// creations always have a generation, so an old legacy command cannot adopt a new project.
+    pub fn expect_generation(&self, expected: &str) -> Result<(), ToolError> {
+        let identity = self.owner.as_ref().ok_or_else(crate::workspace::lifecycle::changed)?.identity()?;
+        if identity.generation().unwrap_or("legacy") != expected {
+            return Err(crate::workspace::lifecycle::changed());
+        }
+        self.with_reservation(|_| Ok(()))
+    }
+
+    pub fn clear_activity(&self) {
+        let Ok(project) = self.reserve() else { return };
+        if self.check_reservation(project.as_ref()).is_ok() {
+            let _ = std::fs::remove_dir_all(self.dir.join(ACTIVITY));
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -327,6 +472,8 @@ impl Inbox {
         allow_text: bool,
         action: Option<String>,
     ) -> Result<String, ToolError> {
+        let project = self.reserve()?;
+        self.check_reservation(project.as_ref())?;
         std::fs::create_dir_all(&self.dir).map_err(|e| ToolError::io(self.dir.display(), e))?;
         let n = next_counter();
         let id = format!("{}-{}-{n}", now_ms(), std::process::id());
@@ -340,9 +487,19 @@ impl Inbox {
         Ok(id)
     }
 
+    fn check_read(&self) -> Result<(), ToolError> {
+        if let Some(owner) = &self.owner {
+            let identity = owner.identity()?;
+            identity.check_read(identity.root())?;
+            self.check_directory_components(identity)?;
+        }
+        Ok(())
+    }
+
     /// The kind of a request still in the inbox, or `None` once it has ended (taken by the build,
     /// or withdrawn): answering it then says why. A request that can't be read is an error.
     pub fn request_kind(&self, id: &str) -> Result<Option<RequestKind>, ToolError> {
+        self.check_read()?;
         let path = self.path(id, "request")?;
         if self.request_withdrawn(id)? {
             return Ok(None);
@@ -353,6 +510,7 @@ impl Inbox {
             Err(error) if error.code == ErrorCode::NotFound && matches!(self.request_withdrawn(id), Ok(true)) => return Ok(None),
             Err(error) => return Err(error),
         };
+        self.check_read()?;
         // Withdrawn between the two looks: a withdrawal leaves the file empty.
         if bytes.is_empty() {
             return Ok(None);
@@ -363,6 +521,9 @@ impl Inbox {
 
     /// Requests without an answer yet, oldest first. Unreadable files are skipped.
     pub fn pending(&self) -> Vec<Request> {
+        if self.check_read().is_err() {
+            return Vec::new();
+        }
         let Ok(rd) = std::fs::read_dir(&self.dir) else { return Vec::new() };
         let mut out: Vec<Request> = rd
             .flatten()
@@ -372,6 +533,9 @@ impl Inbox {
             .filter_map(|b| serde_json::from_slice::<Request>(&b).ok())
             .collect();
         out.sort_by_key(|r| r.created_ms);
+        if self.check_read().is_err() {
+            return Vec::new();
+        }
         out
     }
 
@@ -414,7 +578,10 @@ impl Inbox {
 
     /// Does publication evidence belong to this exact saved submission? Legacy rows have none.
     pub(crate) fn submission_delivered(&self, id: &str, submission: &str) -> Result<bool, ToolError> {
-        Ok(self.published(id)?.is_some_and(|(_, recorded)| recorded.as_deref() == Some(submission)))
+        self.check_read()?;
+        let delivered = self.published(id)?.is_some_and(|(_, recorded)| recorded.as_deref() == Some(submission));
+        self.check_read()?;
+        Ok(delivered)
     }
 
     pub(crate) fn submission_status(&self, id: &str, submission: &str) -> Result<SubmissionStatus, ToolError> {
@@ -447,12 +614,14 @@ impl Inbox {
     /// submission must use `answer_with`, so this path cannot bypass its persistence step.
     pub fn answer(&self, id: &str, answer: &Answer) -> Result<(), ToolError> {
         let bytes = encode_answer(answer)?;
-        self.answer_inner(id, answer, &bytes, None, |_, _| Ok(()), |path| self.open_request_files(id, path))
+        self.answer_inner(id, answer, &bytes, None, |_, _, _| Ok(()), |path| self.open_request_files(id, path))
     }
 
     /// Persist a project reply before publishing it to the waiting agent.
     pub fn answer_recorded(&self, ws: &crate::workspace::Workspace, id: &str, answer: &Answer, shown: &str) -> Result<String, ToolError> {
-        self.answer_with(id, answer, shown, |request, submission| crate::feed::record_submission(ws, request, shown, submission))
+        Self::for_project(ws, &self.dir).answer_with(id, answer, shown, |request, submission, guard| {
+            crate::feed::record_submission(ws, request, shown, submission, guard.ok_or_else(crate::workspace::lifecycle::changed)?)
+        })
     }
 
     /// Reserve one request, stage its submission, persist its words, then publish its answer.
@@ -463,12 +632,19 @@ impl Inbox {
         id: &str,
         answer: &Answer,
         shown: &str,
-        persist: impl FnOnce(&Request, &str) -> Result<(), ToolError>,
+        persist: impl FnOnce(&Request, &str, Option<&crate::workspace::ProjectGuard>) -> Result<(), ToolError>,
     ) -> Result<String, ToolError> {
         let bytes = encode_answer(answer)?;
         let receipt = delivery::Receipt::new(id, answer, shown)?;
         let submission = receipt.submission.clone();
-        self.answer_inner(id, answer, &bytes, Some(&receipt), |request, _| persist(request, &submission), |path| self.open_request_files(id, path))?;
+        self.answer_inner(
+            id,
+            answer,
+            &bytes,
+            Some(&receipt),
+            |request, _, guard| persist(request, &submission, guard),
+            |path| self.open_request_files(id, path),
+        )?;
         Ok(submission)
     }
 
@@ -478,9 +654,11 @@ impl Inbox {
         answer: &Answer,
         answer_bytes: &[u8],
         receipt: Option<&delivery::Receipt>,
-        persist: impl FnOnce(&Request, Option<&delivery::Receipt>) -> Result<(), ToolError>,
+        persist: impl FnOnce(&Request, Option<&delivery::Receipt>, Option<&crate::workspace::ProjectGuard>) -> Result<(), ToolError>,
         open_request: impl FnOnce(&Path) -> Result<(std::fs::File, std::fs::File), ToolError>,
     ) -> Result<(), ToolError> {
+        let project = self.reserve()?;
+        self.check_reservation(project.as_ref())?;
         if self.already_published(id, answer, receipt)? {
             return delivery::sync_directory(&self.dir);
         }
@@ -545,7 +723,7 @@ impl Inbox {
             return Err(ToolError::new(ErrorCode::FileError, "This question has a recorded reply awaiting delivery.")
                 .with_remediation("Retry the saved reply through the project's conversation."));
         }
-        persist(&request, receipt)?;
+        persist(&request, receipt, project.as_ref())?;
         if !request_entry_exists(&request_path)? {
             return Err(no_longer_waiting());
         }
@@ -631,7 +809,60 @@ impl Inbox {
         let start = Instant::now();
         let mut read_error_since = None;
         let mut finalization_error_since = None;
+        let published_reply = std::cell::Cell::new(false);
+        let published_wait_since = std::cell::Cell::new(None::<Instant>);
         loop {
+            let interrupted = || {
+                let code = if cancelled() {
+                    Some(ErrorCode::Cancelled)
+                } else if start.elapsed() >= timeout {
+                    Some(ErrorCode::TimedOut)
+                } else {
+                    None
+                };
+                match code {
+                    Some(code) => {
+                        let identity = self.project_identity()?;
+                        if let Some(identity) = identity {
+                            identity.check_read(identity.root())?;
+                        }
+                        let published = !self.request_withdrawn(id)? && (published_reply.get() || read_answer(&ans)?.is_some());
+                        if let Some(identity) = identity {
+                            identity.check_read(identity.root())?;
+                        }
+                        published_reply.set(published);
+                        if published {
+                            let since = published_wait_since.get().unwrap_or_else(|| {
+                                let since = Instant::now();
+                                published_wait_since.set(Some(since));
+                                since
+                            });
+                            if since.elapsed() >= WAIT_FINALIZATION_RETRY {
+                                return Err(ToolError::new(code, "The reply is saved, but another operation still holds its project.")
+                                    .with_remediation(format!("No answer was returned for inbox request {id}. Keep its saved answer and delivery record unchanged. After the project operation finishes, retry waiting on this same ID; asking the question or approval tool again creates a new request.")));
+                            }
+                            // This read only defers interruption. Consume the reply below,
+                            // after reserving its original project and checking its receipt.
+                            return Ok(());
+                        }
+                        Err(ToolError::new(code, "Waiting ended while another operation held this project.")
+                            .with_remediation(format!("No answer was returned and request {id} could not be withdrawn. After the project operation finishes, inspect that pending request and keep any saved reply before asking another question.")))
+                    }
+                    None => Ok(()),
+                }
+            };
+            let project = match self.reserve_waiting(&interrupted) {
+                Ok(project) => project,
+                Err(error) if error.code == ErrorCode::TimedOut => {
+                    // A copy's short lock budget does not end the person's longer question.
+                    // Recheck the real deadline before retrying, without any request lock held.
+                    interrupted()?;
+                    blocked();
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            self.check_reservation(project.as_ref())?;
             let request = match craft_anything_platform::fs::open_lock_file(&req, false) {
                 Ok(request) => request,
                 Err(error) if error.code == ErrorCode::NotFound && !request_entry_exists(&req)? => return Ok(None),
@@ -664,6 +895,7 @@ impl Inbox {
                                 return Err(self.retire_failed_wait(id, &req, &request, error));
                             }
                             drop(coordination);
+                            drop(project);
                             std::thread::sleep(Duration::from_millis(200));
                             continue;
                         }
@@ -740,6 +972,7 @@ impl Inbox {
             };
             drop(request);
             drop(coordination);
+            drop(project);
             std::thread::sleep(delay);
         }
     }
@@ -755,18 +988,24 @@ const ACTIVITY: &str = "activity";
 /// run that shows the project's feed. Our MCP server runs inside the coding agent, so a tool's own
 /// progress reaches only the agent; this file reaches the app. Removed when the wait ends.
 pub struct Activity {
+    inbox: Inbox,
     file: PathBuf,
 }
 
 impl Activity {
     pub fn start(inbox: &Path) -> Activity {
-        Activity { file: inbox.join(ACTIVITY).join(format!("{}-{}.txt", std::process::id(), next_counter())) }
+        Self::for_inbox(&Inbox::new(inbox))
+    }
+
+    pub fn for_inbox(inbox: &Inbox) -> Activity {
+        Activity { inbox: inbox.clone(), file: inbox.dir.join(ACTIVITY).join(format!("{}-{}.txt", std::process::id(), next_counter())) }
     }
 
     /// Keep one notice per approval kind until the next build clears the activity folder.
-    pub(crate) fn approval_refused(inbox: &Path, kind: crate::workspace::ActionKind) {
-        let path = inbox.join(ACTIVITY).join(format!("approval-{}.txt", kind.name()));
+    pub(crate) fn approval_refused(inbox: &Inbox, kind: crate::workspace::ActionKind) {
+        let path = inbox.dir.join(ACTIVITY).join(format!("approval-{}.txt", kind.name()));
         Self::write(
+            inbox,
             &path,
             &format!(
                 "The builder was refused permission for {}. To ask before trying again, use Approvals or type /approvals {} ask.",
@@ -778,23 +1017,54 @@ impl Activity {
 
     /// Say `line`, in place of what this wait said before.
     pub fn say(&self, line: &str) {
-        Self::write(&self.file, line);
+        Self::write(&self.inbox, &self.file, line);
     }
 
-    fn write(file: &Path, line: &str) {
-        let written = match file.parent() {
-            Some(dir) => std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|()| write_atomic(file, line.as_bytes()).map_err(|e| e.message)),
-            None => Ok(()),
-        };
+    fn write(inbox: &Inbox, file: &Path, line: &str) {
+        let written = (|| {
+            let project = inbox.reserve()?;
+            inbox.check_reservation(project.as_ref())?;
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir).map_err(|error| ToolError::io(dir.display(), error))?;
+                write_atomic(file, line.as_bytes())?;
+            }
+            Ok::<_, ToolError>(())
+        })();
         if let Err(e) = written {
-            log::warn!("Couldn't tell the app {line:?}: {e}");
+            log::warn!("Couldn't tell the app {line:?}: {}", e.message);
+        }
+    }
+
+    fn remove(inbox: &Inbox, file: &Path) -> Result<(), ToolError> {
+        let project = inbox.reserve()?;
+        inbox.check_reservation(project.as_ref())?;
+        match std::fs::remove_file(file) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(ToolError::io(file.display(), error)),
         }
     }
 }
 
 impl Drop for Activity {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
+        if let Err(error) = Self::remove(&self.inbox, &self.file)
+            && error.code == ErrorCode::TimedOut
+        {
+            // A long copy must not leave a completed tool looking active. This best-effort
+            // worker lasts only in this process and keeps the original inbox identity.
+            let (inbox, file) = (self.inbox.clone(), self.file.clone());
+            if let Err(error) = std::thread::Builder::new().name("activity-cleanup".into()).spawn(move || {
+                loop {
+                    match Self::remove(&inbox, &file) {
+                        Err(error) if error.code == ErrorCode::TimedOut => continue,
+                        _ => return,
+                    }
+                }
+            }) {
+                log::warn!("Couldn't defer the finished tool's activity cleanup: {error}");
+            }
+        }
     }
 }
 
@@ -815,7 +1085,7 @@ pub fn activity(inbox: &Path) -> Vec<(String, String)> {
 
 /// Forget what tools said in an earlier run: a tool that was stopped mid-wait left its line.
 pub fn clear_activity(inbox: &Path) {
-    let _ = std::fs::remove_dir_all(inbox.join(ACTIVITY));
+    Inbox::new(inbox).clear_activity();
 }
 
 #[cfg(test)]
@@ -844,6 +1114,33 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_activity_waits_for_its_project_without_adopting_a_replacement() {
+        use crate::workspace::{TargetRef, Workspace};
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Original", "Build it", TargetRef::None).unwrap();
+        let inbox = Inbox::for_project(&ws, ws.inbox_dir());
+        let status = Activity::for_inbox(&inbox);
+        status.say("Waiting for a tool");
+        let path = status.file.clone();
+        let copy = ws.reserve_exclusive().unwrap();
+        drop(status);
+        assert!(path.is_file(), "cleanup waits without writing while the copy is reserved");
+        drop(copy);
+        let since = Instant::now();
+        while path.exists() && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!path.exists(), "the deferred cleanup finishes after the copy releases its reservation");
+
+        ws.clone().delete().unwrap();
+        let replacement = Workspace::create_at(&ws.root, "Replacement", "Keep it", TargetRef::None, None).unwrap();
+        std::fs::create_dir_all(replacement.inbox_dir().join(ACTIVITY)).unwrap();
+        std::fs::write(&path, "A current tool").unwrap();
+        assert!(Activity::remove(&inbox, &path).is_err(), "deferred cleanup keeps its captured owner");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "A current tool");
+    }
+
+    #[test]
     fn question_round_trip_across_handles() {
         let dir = tempfile::tempdir().unwrap();
         let asker = Inbox::new(dir.path().join("inbox"));
@@ -857,6 +1154,41 @@ mod tests {
         let a = asker.wait(&id, Duration::from_secs(2), &|| false).unwrap();
         assert_eq!(a.as_text(), "Red — darker");
         assert_eq!(std::fs::read_dir(dir.path().join("inbox")).unwrap().count(), 0, "both files are cleaned up");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_inbox_does_not_read_requests_through_a_replaced_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let ws = crate::workspace::Workspace::create(directory.path(), "Project", "A website", crate::workspace::TargetRef::None).unwrap();
+        let nested = ws.root.join("checks").join("review");
+        let inbox = Inbox::for_project(&ws, &nested);
+        let original = inbox.post(RequestKind::Question, "Keep this request?", "", vec![], true, None).unwrap();
+        assert_eq!(inbox.pending()[0].id, original);
+        assert_eq!(inbox.request_kind(&original).unwrap(), Some(RequestKind::Question));
+
+        let elsewhere = Inbox::new(directory.path().join("elsewhere"));
+        let other = elsewhere.post(RequestKind::Question, "Another project's request", "", vec![], true, None).unwrap();
+        let saved = directory.path().join("saved-checks");
+        std::fs::rename(ws.checks_dir(), &saved).unwrap();
+        std::fs::create_dir(ws.checks_dir()).unwrap();
+        std::os::unix::fs::symlink(elsewhere.dir(), &nested).unwrap();
+        assert!(inbox.pending().is_empty(), "a linked inbox must not show another directory's request");
+        assert!(inbox.request_kind(&other).is_err(), "an approval check must not read another directory's request");
+        assert!(inbox.answer(&other, &Answer::default()).is_err());
+        assert_eq!(elsewhere.pending()[0].id, other, "the other request is untouched");
+        let standalone = Inbox::new(&nested);
+        assert_eq!(standalone.pending()[0].id, other, "a genuinely standalone inbox keeps its existing link behavior");
+
+        std::fs::remove_file(&nested).unwrap();
+        std::fs::remove_dir(ws.checks_dir()).unwrap();
+        std::os::unix::fs::symlink(&saved, ws.checks_dir()).unwrap();
+        assert!(inbox.pending().is_empty(), "linked ancestors are refused as well as the inbox itself");
+        assert!(inbox.request_kind(&original).is_err(), "an approval check must also refuse a linked ancestor");
+        std::fs::remove_file(ws.checks_dir()).unwrap();
+        std::fs::rename(&saved, ws.checks_dir()).unwrap();
+        assert_eq!(inbox.pending()[0].id, original, "restoring the ordinary directory keeps its request readable");
+        assert_eq!(inbox.request_kind(&original).unwrap(), Some(RequestKind::Question));
     }
 
     #[test]

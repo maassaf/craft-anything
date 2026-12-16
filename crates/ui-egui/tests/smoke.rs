@@ -1052,17 +1052,19 @@ fn the_sidebar_lists_projects_and_moves_between_them() {
 
 #[test]
 fn the_prompt_box_sends_on_enter_with_its_pictures() {
+    use craft_anything_ai::rebuild::StandIns;
     use craft_anything_engine::workspace::{TargetRef, Workspace};
     use craft_anything_ui_egui::state::FeedItem;
     let d = tempfile::tempdir().unwrap();
     let pic = d.path().join("shot.png");
     std::fs::write(&pic, "x").unwrap();
     let ws = Workspace::create(&d.path().join("projects"), "Game", "Recreate this game", TargetRef::None).unwrap();
-    let root = ws.root.clone();
+    let root = ws.identity().unwrap().root().to_path_buf();
+    let runs = StandIns::new();
+    let (projects, r) = (d.path().join("projects"), runs.clone());
     let mut h = harness(move || {
-        let mut a = demo::app(demo::engine(Mode::Beginner, true));
-        a.workspace = Some(ws);
-        a.state.screen = Screen::Project;
+        let mut a = stand_in_app(projects, &r);
+        a.open_workspace(ws);
         a
     });
     h.run_steps(3);
@@ -1083,6 +1085,7 @@ fn the_prompt_box_sends_on_enter_with_its_pictures() {
     h.run_steps(1);
     // The pictures are copied on a worker; the message goes once they're in.
     assert!(wait(&mut h, |a| a.state.feed.len() > 1));
+    assert_eq!(runs.started(), std::slice::from_ref(&root), "Enter starts the configured builder after its picture is copied");
     assert!(root.join("attachments/picture-1.png").is_file(), "the picture is copied into the project");
     assert!(h.state().state.project_input.is_empty() && h.state().state.project_attachments.is_empty());
     assert!(
@@ -1094,6 +1097,7 @@ fn the_prompt_box_sends_on_enter_with_its_pictures() {
         "{:?}",
         h.state().state.feed
     );
+    h.state_mut().runs.stop_all();
 }
 
 #[test]
@@ -3813,6 +3817,8 @@ fn builds_past_the_limit_wait_their_turn_on_screen() {
     let d = tempfile::tempdir().unwrap();
     let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
     let b = Workspace::create(d.path(), "Beta", "A timer app", TargetRef::None).unwrap();
+    let a_root = a.identity().unwrap().root().to_path_buf();
+    let b_root = b.identity().unwrap().root().to_path_buf();
     let runs = StandIns::new();
     let (dir, r) = (d.path().to_path_buf(), runs.clone());
     let mut h = harness(move || stand_in_app(dir, &r));
@@ -3821,7 +3827,7 @@ fn builds_past_the_limit_wait_their_turn_on_screen() {
     // Alpha builds; Beta waits behind it.
     h.state_mut().open_workspace(a.clone());
     h.state_mut().follow_up(Some("Add tags".into()));
-    assert_eq!(runs.started(), std::slice::from_ref(&a.root));
+    assert_eq!(runs.started(), std::slice::from_ref(&a_root));
     h.state_mut().open_workspace(b.clone());
     h.state_mut().follow_up(Some("Add a lap button".into()));
     assert_eq!(h.state().queue_position(), Some(1));
@@ -3846,7 +3852,7 @@ fn builds_past_the_limit_wait_their_turn_on_screen() {
     // Alpha finishes: Beta starts in its place.
     assert!(runs.finish(&a.root));
     h.run_steps(3);
-    assert_eq!(runs.started(), [a.root.clone(), b.root.clone()]);
+    assert_eq!(runs.started(), [a_root, b_root]);
     h.state_mut().open_workspace(b.clone());
     assert_eq!(h.state().queue_position(), None);
     h.run_steps(2);
@@ -3858,11 +3864,11 @@ fn builds_past_the_limit_wait_their_turn_on_screen() {
 
 #[test]
 fn a_projects_saved_time_and_ai_use_show_beside_it_and_the_session_total_in_the_title_bar() {
-    use craft_anything_engine::workspace::ProjectUsage;
+    use craft_anything_engine::workspace::{ProjectUsage, TargetRef, Workspace};
     // What earlier builds saved in the project folder: shown after a restart too.
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().to_path_buf();
-    ProjectUsage::update(&root, |u| {
+    let ws = Workspace::create(d.path(), "Example", "A project with saved usage", TargetRef::None).unwrap();
+    ProjectUsage::update(&ws.root, |u| {
         u.work_ms = 725_000;
         u.add_turn(1_180_000, 42_000, Some(3.21), true);
     })
@@ -3870,9 +3876,7 @@ fn a_projects_saved_time_and_ai_use_show_beside_it_and_the_session_total_in_the_
     let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
-        if let Some(ws) = a.workspace.as_mut() {
-            ws.root = root.clone();
-        }
+        a.workspace = Some(ws.clone());
         a.session_usage.add_turn(1_180_000, 42_000, Some(3.21), true);
         a
     });
@@ -3890,10 +3894,10 @@ fn a_projects_saved_time_and_ai_use_show_beside_it_and_the_session_total_in_the_
 
 #[test]
 fn a_big_cost_doesnt_paint_over_its_caption() {
-    use craft_anything_engine::workspace::ProjectUsage;
+    use craft_anything_engine::workspace::{ProjectUsage, TargetRef, Workspace};
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().to_path_buf();
-    ProjectUsage::update(&root, |u| {
+    let ws = Workspace::create(d.path(), "Example", "A project with saved usage", TargetRef::None).unwrap();
+    ProjectUsage::update(&ws.root, |u| {
         u.work_ms = 725_000;
         u.add_turn(1_180_000, 42_000, Some(13_021.36), true);
     })
@@ -3901,9 +3905,7 @@ fn a_big_cost_doesnt_paint_over_its_caption() {
     let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
-        if let Some(ws) = a.workspace.as_mut() {
-            ws.root = root.clone();
-        }
+        a.workspace = Some(ws.clone());
         a
     });
     h.run_steps(3);
@@ -3918,21 +3920,20 @@ fn an_unreadable_usage_record_is_set_aside_from_the_project_and_counted_again() 
     use craft_anything_engine::workspace::{TargetRef, USAGE_FILE, USAGE_SET_ASIDE, Workspace};
     let d = tempfile::tempdir().unwrap();
     // A real project folder: the tool opens it.
-    let root = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap().root;
+    let ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
+    let root = ws.root.clone();
+    let owner = craft_anything_ui_egui::ProjectKey::from(ws.identity().unwrap());
     std::fs::write(root.join(USAGE_FILE), b"{ not json").unwrap();
-    let r = root.clone();
     let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
-        if let Some(ws) = a.workspace.as_mut() {
-            ws.root = r.clone();
-        }
+        a.workspace = Some(ws.clone());
         a
     });
     h.run_steps(3);
     h.get_by_label("Builds aren't counted while this record can't be read.");
     h.get_by_label("Set it aside and count again").click();
-    assert!(wait(&mut h, |a| a.usage.get(&root).is_some_and(|u| !u.unreadable)));
+    assert!(wait(&mut h, |a| a.usage.get(&owner).is_some_and(|u| !u.unreadable)));
     assert_eq!(std::fs::read(root.join(USAGE_SET_ASIDE)).unwrap(), b"{ not json");
     h.run_steps(2);
     assert!(h.query_by_label("Set it aside and count again").is_none());
@@ -4153,7 +4154,7 @@ fn the_build_details_box_keeps_its_height_wraps_and_opens_in_its_own_window() {
     // From its title to the grip under it: ten lines and the card's edges.
     let tall = h.get_by_label("Drag to change the height").rect().top() - h.get_by_label("More detail").rect().bottom();
     assert!(tall >= 10.0 * LINE, "the box is {tall} points tall at the bottom of a long feed");
-    let id = egui::Id::unique(("run_details", &ws.root));
+    let id = egui::Id::unique(("run_details", ws.identity().unwrap().root()));
     assert_eq!(Look::of(&h.ctx, id), Look::default());
 
     // One line, not cut off: the box scrolls sideways.
@@ -4245,6 +4246,7 @@ fn a_build_that_stopped_part_way_offers_to_continue() {
     let mut paused = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
     paused.set_status(Status::Stopped, "Paused. Send a message to continue.").unwrap();
     let mut cut = Workspace::create(d.path(), "Beta", "A timer app", TargetRef::None).unwrap();
+    let continued_root = cut.identity().unwrap().root().to_path_buf();
     cut.set_status(Status::Building, "Building the first version…").unwrap();
     let runs = StandIns::new();
     let (dir, starter) = (d.path().to_path_buf(), runs.starter());
@@ -4293,7 +4295,7 @@ fn a_build_that_stopped_part_way_offers_to_continue() {
     h.get_by_label("This build stopped part-way");
     h.get_by_label("Continue").click();
     h.run_steps(3);
-    assert_eq!(runs.continued(), std::slice::from_ref(&cut.root), "it carries on instead of starting over");
+    assert_eq!(runs.continued(), std::slice::from_ref(&continued_root), "it carries on instead of starting over");
     assert!(h.query_by_label("This build stopped part-way").is_none(), "no card while it works");
 }
 
@@ -4373,9 +4375,10 @@ fn a_new_project_can_start_in_a_folder_that_already_has_the_persons_files() {
     h.state_mut().start_make();
     assert!(wait(&mut h, |a| a.creating.is_none() && a.workspace.is_some()), "made on a worker");
     let ws = Workspace::open(mine.path()).expect("the project is in the picked folder");
+    let started_root = ws.identity().unwrap().root().to_path_buf();
     assert!(ws.manifest.app_in_root && ws.app_dir() == mine.path());
     assert_eq!(std::fs::read_to_string(mine.path().join("index.html")).unwrap(), "<p>hi</p>");
-    assert_eq!(runs.started(), [mine.path().to_path_buf()]);
+    assert_eq!(runs.started(), [started_root]);
     assert!(h.state().settings.project_folders.contains(&mine.path().to_path_buf()), "it stays in the list");
     assert!(wait(&mut h, |app| app.projects.iter().any(|w| w.root == mine.path())), "and is listed");
     assert_eq!(std::fs::read_dir(d.path()).map(|r| r.count()).unwrap_or(0), 0, "nothing in the projects folder");
@@ -4442,11 +4445,12 @@ fn the_front_door_works_on_a_project_the_person_already_has() {
     h.get_by_label("Start").click();
     assert!(wait(&mut h, |a| a.creating.is_none() && a.workspace.is_some()), "made on a worker");
     let ws = Workspace::open(mine.path()).expect("the project is the person's folder");
+    let started_root = ws.identity().unwrap().root().to_path_buf();
     assert!(ws.manifest.app_in_root && ws.app_dir() == mine.path());
     assert_eq!(ws.manifest.target, TargetRef::None, "an address in the request isn't an original");
     assert_eq!(ws.manifest.name, mine.path().file_name().unwrap().to_string_lossy(), "named after its folder");
     assert_eq!(std::fs::read_to_string(mine.path().join("index.html")).unwrap(), "<p>hi</p>");
-    assert_eq!(runs.started(), [mine.path().to_path_buf()]);
+    assert_eq!(runs.started(), [started_root]);
     assert_eq!(std::fs::read_dir(d.path()).map(|r| r.count()).unwrap_or(0), 0, "nothing in the projects folder");
 
     // Back on the door, the same folder is a project now, so it opens.
@@ -5179,11 +5183,15 @@ fn closing_the_ghidra_question_means_the_project_doesnt_start_later() {
 
 #[test]
 fn a_project_that_needs_you_says_so_in_the_sidebar() {
-    let mut h = harness(|| {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let directory = tempfile::tempdir().unwrap();
+    let snake = Workspace::create(directory.path(), "Snake", "Make a game", TargetRef::None).unwrap();
+    let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_projects(&mut a);
-        let root = a.projects.iter().find(|w| w.manifest.name == "Snake").unwrap().root.clone();
-        a.asking.insert(root);
+        a.projects.retain(|project| project.manifest.name != "Snake");
+        a.asking.insert(craft_anything_ui_egui::ProjectKey::from(snake.identity().unwrap()));
+        a.projects.push(snake);
         a
     });
     h.run_steps(3);
@@ -5324,11 +5332,15 @@ fn the_website_dialog_is_ready_to_type_into() {
 
 #[test]
 fn a_project_is_renamed_duplicated_and_deleted_from_its_page() {
-    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_engine::workspace::{MANIFEST, TargetRef, Workspace};
     use craft_anything_ui_egui::state::Modal;
     let d = tempfile::tempdir().unwrap();
     let ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
     let root = ws.root.clone();
+    let generation = ws.manifest.generation.clone().unwrap();
+    std::fs::create_dir_all(ws.app_dir()).unwrap();
+    std::fs::write(ws.app_dir().join("index.html"), "snake game").unwrap();
+    std::fs::write(root.join("personal.txt"), "my own notes").unwrap();
     let dir = d.path().to_path_buf();
     let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
@@ -5350,15 +5362,38 @@ fn a_project_is_renamed_duplicated_and_deleted_from_its_page() {
     settle(&mut h);
     h.get_by_label("Duplicate").click();
     assert!(wait(&mut h, |a| a.projects.iter().any(|w| w.manifest.name == "Snake II copy")), "the copy is listed");
+    let copy = h.state().projects.iter().find(|w| w.manifest.name == "Snake II copy").unwrap().root.clone();
 
     settle(&mut h);
     h.get_by_label("Delete the project").click();
     h.run_steps(2);
     h.get_by_label("Delete Snake II?");
+    h.get_by_label("Craft Anything's records, checks and anything it built in app/ are deleted. Your own files in the folder stay as they are.");
     h.get_by_label("Delete it").click();
     assert!(wait(&mut h, |a| a.workspace.is_none() && a.state.screen == Screen::Home));
-    assert!(!root.exists());
-    assert!(wait(&mut h, |a| a.projects.len() == 1), "only the copy is left");
+    assert!(!root.join(MANIFEST).exists(), "the deleted project has no manifest");
+    assert!(Workspace::open(&root).is_err(), "the deleted project cannot be opened again");
+    assert!(!root.join("app").exists(), "the original's generated app is deleted");
+    assert_eq!(std::fs::read_to_string(root.join("personal.txt")).unwrap(), "my own notes", "the person's own file is kept");
+    // The terminal reservation survives deletion so an old writer cannot claim this path.
+    let entries = |path: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(entries(&root), ["inbox", "personal.txt"], "only the person's own file and coordination shell remain");
+    let inbox = root.join("inbox");
+    assert_eq!(entries(&inbox), ["project-lifecycle.json", "project.lock"]);
+    for name in ["project-lifecycle.json", "project.lock"] {
+        assert!(std::fs::symlink_metadata(inbox.join(name)).unwrap().file_type().is_file(), "the coordination files remain regular files");
+    }
+    let reservation: serde_json::Value = serde_json::from_slice(&std::fs::read(inbox.join("project-lifecycle.json")).unwrap()).unwrap();
+    assert_eq!(reservation["state"], "terminal");
+    assert_eq!(reservation["generation"], generation, "the original generation stays terminal");
+    assert!(wait(&mut h, |a| a.projects.len() == 1 && a.projects[0].root == copy), "only the copy is left in the UI");
+    let copy = Workspace::open(&copy).unwrap();
+    assert_eq!(copy.manifest.name, "Snake II copy");
+    assert_eq!(std::fs::read_to_string(copy.app_dir().join("index.html")).unwrap(), "snake game", "the copy's generated app is kept");
 }
 
 #[test]

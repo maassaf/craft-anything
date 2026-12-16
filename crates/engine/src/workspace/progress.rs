@@ -72,16 +72,11 @@ impl BuildProgress {
     /// giving it another budget. Version 0 has the same shape; version 1 adds the version number.
     pub fn load(root: &Path) -> Result<Self, ToolError> {
         let path = root.join(BUILD_PROGRESS_FILE);
-        let file = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(ToolError::io(path.display(), e)),
+        let bytes = match craft_anything_platform::fs::read_file_capped(&path, MAX_RECORD_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
         };
-        let mut bytes = Vec::new();
-        file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes).map_err(|e| ToolError::io(path.display(), e))?;
-        if bytes.len() as u64 > MAX_RECORD_BYTES {
-            return Err(ToolError::new(ErrorCode::OverLimit, format!("{BUILD_PROGRESS_FILE} is too large to read.")));
-        }
         let mut doc: Value = serde_json::from_slice(&bytes).map_err(|e| not_ours(format!("Couldn't read {BUILD_PROGRESS_FILE}: {e}")))?;
         let found = match doc.get("version") {
             None => 0,
@@ -96,6 +91,20 @@ impl BuildProgress {
         let obj = doc.as_object_mut().ok_or_else(|| not_ours(format!("{BUILD_PROGRESS_FILE} isn't a JSON object.")))?;
         obj.insert("version".into(), Value::from(version));
         serde_json::from_value(doc).map_err(|e| not_ours(format!("Couldn't read {BUILD_PROGRESS_FILE}: {e}")))
+    }
+
+    pub fn load_project(workspace: &Workspace) -> Result<Self, ToolError> {
+        let identity = workspace.identity()?;
+        identity.check_read(&workspace.root)?;
+        let progress = Self::load(&workspace.root)?;
+        identity.check_read(&workspace.root)?;
+        Ok(progress)
+    }
+
+    /// A run keeps the workspace identity it opened, even after deletion and path reuse.
+    pub fn save_project(&self, workspace: &Workspace) -> Result<(), ToolError> {
+        let _project = workspace.reserve()?;
+        self.save(&workspace.root)
     }
 
     pub fn save(&self, root: &Path) -> Result<(), ToolError> {
@@ -680,6 +689,40 @@ mod tests {
         assert!(e.message.contains("unknown field `step`") && !e.message.contains(".."), "{}", e.message);
         std::fs::write(&path, vec![b' '; MAX_RECORD_BYTES as usize + 1]).unwrap();
         assert_eq!(BuildProgress::load(d.path()).unwrap_err().code, ErrorCode::OverLimit);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_progress_record_does_not_hold_the_project_reservation() {
+        use std::os::unix::fs::FileTypeExt as _;
+        use std::time::Duration;
+        const FIXTURE: &str = "CRAFT_TEST_PROGRESS_FIFO_ROOT";
+        if let Some(root) = std::env::var_os(FIXTURE) {
+            let workspace = Workspace::open(Path::new(&root)).unwrap();
+            let progress = BuildProgress::load_project(&workspace).unwrap();
+            let path = workspace.root.join(BUILD_PROGRESS_FILE);
+            let original = workspace.root.join("original-progress.json");
+            std::fs::rename(&path, &original).unwrap();
+            let before = std::fs::read(&original).unwrap();
+            craft_anything_platform::Process::new("mkfifo").args([path.as_os_str()]).timeout(Duration::from_secs(2)).run_checked().unwrap();
+            assert_eq!(progress.save_project(&workspace).unwrap_err().code, ErrorCode::BadInput);
+            assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_fifo());
+            assert_eq!(std::fs::read(&original).unwrap(), before);
+            workspace.save().unwrap();
+            workspace.delete().unwrap();
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::create(directory.path(), "Project", "Build a site", TargetRef::None).unwrap();
+        BuildProgress::default().save_project(&workspace).unwrap();
+        craft_anything_platform::Process::new(std::env::current_exe().unwrap())
+            .args(["--exact", "workspace::progress::tests::a_named_pipe_progress_record_does_not_hold_the_project_reservation", "--test-threads=1"])
+            .env(FIXTURE, &workspace.root)
+            .timeout(Duration::from_secs(5))
+            .stdout_cap(64 * 1024)
+            .stderr_cap(64 * 1024)
+            .run_checked()
+            .expect("a progress FIFO must be refused without blocking saves or deletion");
     }
 
     #[test]

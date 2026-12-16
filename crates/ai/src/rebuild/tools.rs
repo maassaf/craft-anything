@@ -7,7 +7,7 @@ use super::*;
 use craft_anything_engine::EngineRef;
 use craft_anything_engine::questions::{self, AskedQuestion};
 use craft_anything_engine::tool::{Ctx, Effects, Requires, ToolOutput, ToolSpec, Toolset, parse_params, schema_of};
-use craft_anything_engine::workspace::ProjectUsage;
+use craft_anything_engine::workspace::{ProjectIdentity, ProjectUsage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -75,7 +75,7 @@ pub fn specs() -> Vec<ToolSpec> {
             summary: "Take back a note given with rebuild_note (by the id it returned) while the agent hasn't read it yet; it returns the note's text. Once the agent has read it, it can't be taken back.",
             beginner: "Takes back something you added before the builder reads it.",
             toolset: Toolset::Projects,
-            effects: Effects::CHANGES_UI_STATE,
+            effects: Effects::CHANGES_UI_STATE.union(Effects::WRITES_FILESYSTEM),
             requires: Requires::Nothing,
             input_schema: schema_of::<WithdrawParams>,
             run: rebuild_note_withdraw,
@@ -341,19 +341,64 @@ fn keep_answer(ws: &Workspace, question: &str, answered: &super::question::Answe
 /// waits the lock's two seconds, so a run saving beside the question never makes it drop the cost.
 const QUESTION_USAGE_TRIES: u32 = 3;
 
-/// Add a question's reported cost to the project's usage, as a build turn's cost is added. A busy
-/// lock is waited out; a failure that remains is returned so the caller can say the total is short.
+/// Add a question's reported cost to its captured project's usage. A busy usage lock is retried;
+/// a busy project reservation defers the charge so the paid answer can return while copying.
+/// Until the save succeeds, the caller reports that the project's total is still short.
 fn record_question_usage(ws: &Workspace, answered: &super::question::Answered) -> Result<(), ToolError> {
+    record_question_usage_or_defer(ws, answered, |identity, cost, estimate| {
+        let deferred = std::thread::Builder::new().name("question-usage".into()).spawn(move || {
+            record_deferred_question_usage(&identity, cost, estimate);
+        });
+        if let Err(error) = deferred {
+            log::warn!("Couldn't defer the question's cost in {}: {error}", ws.root.display());
+        }
+    })
+}
+
+fn record_question_usage_or_defer(
+    ws: &Workspace,
+    answered: &super::question::Answered,
+    defer: impl FnOnce(ProjectIdentity, f64, bool),
+) -> Result<(), ToolError> {
     let Some(cost) = answered.cost_usd.filter(|cost| cost.is_finite() && *cost > 0.0) else { return Ok(()) };
+    let identity = ws.identity()?;
+    let project = match identity.reserve_exclusive() {
+        Ok(project) => project,
+        Err(error) => {
+            if error.code == ErrorCode::TimedOut {
+                // No usage write has begun. Only the original owner and its incurred charge
+                // move to the deferred writer; a replacement at this path cannot inherit it.
+                defer(identity.clone(), cost, answered.cost_is_estimate);
+            }
+            return Err(error);
+        }
+    };
     let mut attempt = 1;
     loop {
-        match ProjectUsage::update(&ws.root, |u| u.add_turn(0, 0, Some(cost), answered.cost_is_estimate)) {
+        match ProjectUsage::update(identity.root(), |u| u.add_turn(0, 0, Some(cost), answered.cost_is_estimate)) {
             Ok(_) => return Ok(()),
-            Err(e) if e.code == ErrorCode::TimedOut && attempt < QUESTION_USAGE_TRIES => attempt += 1,
-            Err(e) => {
-                log::warn!("Couldn't record the question's cost in {}: {}", ws.root.display(), e.message);
-                return Err(e);
+            Err(error) if error.code == ErrorCode::TimedOut && attempt < QUESTION_USAGE_TRIES => attempt += 1,
+            Err(error) => {
+                drop(project);
+                if error.code == ErrorCode::TimedOut {
+                    defer(identity.clone(), cost, answered.cost_is_estimate);
+                }
+                log::warn!("Couldn't record the question's cost in {}: {}", identity.root().display(), error.message);
+                return Err(error);
             }
+        }
+    }
+}
+
+fn record_deferred_question_usage(identity: &ProjectIdentity, cost: f64, estimate: bool) {
+    loop {
+        match ProjectUsage::update_project(identity, |u| u.add_turn(0, 0, Some(cost), estimate)) {
+            Err(error) if error.code == ErrorCode::TimedOut => continue,
+            Err(error) => {
+                log::warn!("Couldn't record the deferred question's cost in {}: {}", identity.root().display(), error.message);
+                break;
+            }
+            Ok(_) => break,
         }
     }
 }
@@ -528,6 +573,9 @@ fn rebuild_activity_show(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput
 
 fn rebuild_note(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: NoteParams = parse_params(params)?;
+    if p.text.trim().is_empty() {
+        return Err(ToolError::invalid("Write a note before sending it to the builder."));
+    }
     let ws = open(&p.project)?;
     let runs = runs(ctx);
     let mut set = runs.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -548,7 +596,7 @@ fn rebuild_note_withdraw(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     let runs = runs(ctx);
     let mut set = runs.0.lock().unwrap_or_else(PoisonError::into_inner);
     refresh(ctx, &mut set);
-    match set.get(&ws.root).and_then(|r| r.unsend(p.id)) {
+    match set.get(&ws.root).map(|run| run.try_unsend(p.id)).transpose()?.flatten() {
         Some(note) => Ok(ToolOutput::Value(json!({"withdrawn": note.text}))),
         None => Err(ToolError::new(ErrorCode::BadInput, format!("Note {} isn't waiting: the agent has read it, or it isn't from this session.", p.id))),
     }
@@ -560,7 +608,7 @@ fn rebuild_stop(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErro
     let runs = runs(ctx);
     let mut set = runs.0.lock().unwrap_or_else(PoisonError::into_inner);
     refresh(ctx, &mut set);
-    match set.stop(&ws.root) {
+    match set.stop_for_project(ws.identity()?) {
         Stopped::Stopping => Ok(ToolOutput::Value(json!({"stopping": ws.root.display().to_string()}))),
         Stopped::Unqueued => Ok(ToolOutput::Value(json!({"unqueued": ws.root.display().to_string()}))),
         Stopped::Nothing => Err(ToolError::new(ErrorCode::BadInput, "No build is running for this project in this session.")),
@@ -574,31 +622,60 @@ fn rebuild_check(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
     if !(1..=60).contains(&p.wait_minutes) {
         return Err(ToolError::invalid("wait_minutes must be 1..=60"));
     }
-    // The tool server is started with the project's inbox (<project>/inbox).
-    let project = p
-        .project
-        .or_else(|| ctx.session.ext.get::<InboxDir>().and_then(|d| d.0.parent().map(Path::to_path_buf)))
-        .ok_or_else(|| ToolError::invalid("No project given.").with_remediation("Pass project: the project's folder (it holds craft.json)."))?;
-    let ws = open(&project)?;
+    // A tool server retains the project that started it, including when the caller gives the
+    // same path explicitly. Reopening that path must not adopt a replacement project.
+    let bound = ctx.session.ext.get::<InboxDir>();
+    let ws = if let Some(project) = p.project {
+        let ws = open(&project)?;
+        // An explicitly different project does not depend on the default project's current
+        // manifest. Compare the retained root even when capturing its identity failed.
+        let root = ws.identity()?.root();
+        match bound.as_ref().filter(|dir| dir.inbox.project_root() == Some(root)).map(|dir| dir.inbox.project_identity()).transpose()?.flatten() {
+            Some(identity) => identity.workspace()?,
+            _ => ws,
+        }
+    } else {
+        bound
+            .map(|dir| dir.inbox.workspace())
+            .transpose()?
+            .flatten()
+            .ok_or_else(|| ToolError::invalid("No project given.").with_remediation("Pass project: the project's folder (it holds craft.json)."))?
+    };
     if self_check::building_here(&ws.root) {
         return Err(ToolError::new(ErrorCode::FeatureMissing, "This builder can't check its own work while it builds.")
             .with_remediation("Finish the turn: Craft Anything checks the build after it."));
     }
-    let asks = Inbox::new(self_check::asks_dir(&ws.root));
+    let asks = Inbox::for_project(&ws, self_check::asks_dir(&ws.root));
     let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the build", "", Vec::new(), false, None)?;
     ctx.report(None, "Checking the build against the original…");
     let cancel = ctx.cancel.clone();
-    let answer = asks.wait(&id, Duration::from_secs(p.wait_minutes.saturating_mul(60)), &|| cancel.is_cancelled());
+    let answer = asks.try_wait(&id, Duration::from_secs(p.wait_minutes.saturating_mul(60)), &|| cancel.is_cancelled())?;
+    finish_check(&ws, &id, answer, p.wait_minutes, &|| cancel.is_cancelled())
+}
+
+fn finish_check(ws: &Workspace, id: &str, answer: Option<Answer>, minutes: u64, cancelled: &dyn Fn() -> bool) -> Result<ToolOutput, ToolError> {
     // The run marks a request it has taken: without the mark, no run took it.
-    let mark = self_check::taken_mark(&ws.root, &id);
-    let taken = mark.as_ref().is_some_and(|m| m.is_file());
-    if let Some(mark) = &mark {
-        let _ = std::fs::remove_file(mark);
-    }
+    let taken = ws.reserve().map(|_project| {
+        let mark = self_check::taken_mark(&ws.root, id);
+        let taken = mark.as_ref().is_some_and(|m| m.is_file());
+        if let Some(mark) = &mark {
+            let _ = std::fs::remove_file(mark);
+        }
+        taken
+    });
     match answer {
-        Some(a) => Ok(ToolOutput::Value(json!({"project": ws.root.display().to_string(), "report": a.text.unwrap_or_default()}))),
-        None if ctx.cancel.is_cancelled() => Err(ToolError::new(ErrorCode::Cancelled, "Stopped.")),
-        None => Err(unanswered(taken, p.wait_minutes)),
+        Some(answer) => {
+            // try_wait already consumed this report under its original identity. A busy or
+            // replaced project can defer marker cleanup, but cannot take that report away.
+            if let Err(error) = taken {
+                log::warn!("Couldn't clear the completed check's marker in {}: {}", ws.root.display(), error.message);
+            }
+            Ok(ToolOutput::Value(json!({"project": ws.root.display().to_string(), "report": answer.text.unwrap_or_default()})))
+        }
+        None => {
+            let taken = taken?;
+            if cancelled() { Err(ToolError::new(ErrorCode::Cancelled, "Stopped.")) } else { Err(unanswered(taken, minutes)) }
+        }
     }
 }
 
@@ -646,6 +723,59 @@ mod tests {
         record_question_usage(&ws, &answered(None, true)).unwrap();
         record_question_usage(&ws, &answered(Some(0.0), true)).unwrap();
         assert!((ws.usage().known().unwrap().cost_usd - 0.05).abs() < 1e-9, "no cost is no change");
+    }
+
+    // Exercise the real two-second reservation timeout; the caller returns while the copy
+    // still owns its guard. Execute the captured deferred charge only after that boundary.
+    #[test]
+    fn a_questions_cost_waits_for_a_copy_without_charging_a_replacement() {
+        for replaced in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let ws = Workspace::create(directory.path(), "Original", "Keep the paid answer's cost", TargetRef::None).unwrap();
+            let answered = super::super::question::Answered {
+                answer: "The answer has already been paid for.".into(),
+                from: super::super::question::AnsweredFrom::BuildersSession,
+                backend: "Claude".into(),
+                cost_usd: Some(0.03),
+                cost_is_estimate: false,
+                builder_notice: None,
+                builder_replacement: None,
+            };
+            let copy = ws.identity().unwrap().reserve_exclusive().unwrap();
+            let waiting = ws.clone();
+            let (sent, received) = std::sync::mpsc::channel();
+            let caller = std::thread::spawn(move || {
+                let mut deferred = None;
+                let recorded = record_question_usage_or_defer(&waiting, &answered, |identity, cost, estimate| {
+                    assert!(deferred.is_none(), "one paid answer must queue only one charge");
+                    deferred = Some((identity, cost, estimate));
+                });
+                assert_eq!(recorded.unwrap_err().code, ErrorCode::TimedOut, "the returned answer still says its cost is not saved yet");
+                sent.send((deferred, answered)).unwrap();
+            });
+            let returned = received.recv_timeout(Duration::from_secs(15));
+            assert_eq!(ProjectUsage::read(&ws.root).known().unwrap().cost_usd, 0.0, "the busy reservation has not recorded the sample");
+            drop(copy);
+            caller.join().unwrap();
+            let (deferred, answered) = returned.expect("the paid answer must return while the copy still holds its reservation");
+            let (identity, cost, estimate) = deferred.expect("a timed-out reservation keeps the incurred charge for later");
+            assert_eq!(&identity, ws.identity().unwrap(), "deferred work retains the original identity, not just its path");
+            let replacement = if replaced {
+                ws.clone().delete().unwrap();
+                Some(Workspace::create_at(&ws.root, "Replacement", "Do not inherit another project's charge", TargetRef::None, None).unwrap())
+            } else {
+                None
+            };
+            record_deferred_question_usage(&identity, cost, estimate);
+            if let Some(replacement) = replacement {
+                assert_eq!(replacement.usage().known().unwrap().cost_usd, 0.0, "the captured original owner cannot charge its replacement");
+            } else {
+                let usage = ws.usage().known().unwrap();
+                assert!((usage.cost_usd - 0.03).abs() < 1e-9 && (usage.api_billed_usd - 0.03).abs() < 1e-9, "the charge is recorded exactly once: {usage:?}");
+            }
+            assert_eq!(answered.answer, "The answer has already been paid for.");
+            assert_eq!(answered.cost_usd, Some(0.03));
+        }
     }
 
     /// A run saving usage beside a question must not make the question drop its cost: the first
@@ -1037,7 +1167,7 @@ mod tests {
         assert!(e.call("rebuild_check", json!({"project": d.path().join("nope")}), ok()).is_err(), "not a project");
         assert!(e.call("rebuild_check", json!({"wait_minutes": 1}), ok()).is_err(), "no project and no inbox to infer it from");
         // A stand-in for the run: answer the first check request with a report.
-        let asks = Inbox::new(self_check::asks_dir(&ws.root));
+        let asks = Inbox::for_project(&ws, self_check::asks_dir(&ws.root));
         let answerer = std::thread::spawn(move || {
             for _ in 0..200 {
                 if let Some(r) = asks.pending().first() {
@@ -1049,7 +1179,7 @@ mod tests {
             false
         });
         // The project comes from the tool server's inbox (<project>/inbox) when not given.
-        e.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        e.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
         let v = e.call("rebuild_check", json!({"wait_minutes": 1}), ok()).unwrap().to_json();
         assert!(answerer.join().unwrap(), "the request reached checks/asks/");
         assert_eq!(v["result"]["report"], "build: passed — Build succeeded.");
@@ -1057,6 +1187,200 @@ mod tests {
         let _here = self_check::BuildingHere::new(&ws.root);
         let err = e.call("rebuild_check", json!({"project": ws.root}), ok()).err().unwrap();
         assert_eq!(err.code, ErrorCode::FeatureMissing);
+    }
+
+    #[test]
+    fn a_consumed_check_report_survives_busy_or_replaced_marker_cleanup() {
+        for cleanup in ["ready", "busy", "replaced"] {
+            let directory = tempfile::tempdir().unwrap();
+            let ws = Workspace::create_at(directory.path(), "Original", "Keep the completed report", TargetRef::None, None).unwrap();
+            let asks = Inbox::for_project(&ws, self_check::asks_dir(&ws.root));
+            let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check", "", Vec::new(), false, None).unwrap();
+            asks.answer(&id, &Answer { text: Some("The completed check report.".into()), ..Default::default() }).unwrap();
+            let answer = asks.try_wait(&id, Duration::from_secs(1), &|| false).unwrap();
+            assert!(answer.is_some() && asks.pending().is_empty(), "the real wait has already consumed its saved report");
+            assert!(!asks.dir().join(format!("{id}.answer.json")).exists());
+
+            let replacement = if cleanup == "replaced" {
+                ws.clone().delete().unwrap();
+                Some(Workspace::create_at(&ws.root, "Replacement", "Keep this marker", TargetRef::None, None).unwrap())
+            } else {
+                None
+            };
+            let current = replacement.as_ref().unwrap_or(&ws);
+            let mark = self_check::taken_mark(&current.root, &id).unwrap();
+            std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+            std::fs::write(&mark, b"keep unless reserved").unwrap();
+            let manifest = std::fs::read(current.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+            let copy = if cleanup == "busy" { Some(ws.identity().unwrap().reserve_exclusive().unwrap()) } else { None };
+            let ToolOutput::Value(output) = finish_check(&ws, &id, answer, 1, &|| true).unwrap() else { panic!("a report is a value") };
+            assert_eq!(output["report"], "The completed check report.", "{cleanup}: even cancellation cannot discard a consumed answer");
+            if cleanup == "ready" {
+                assert!(!mark.exists(), "ordinary cleanup removes the original marker");
+            } else {
+                assert_eq!(std::fs::read(&mark).unwrap(), b"keep unless reserved", "failed reservations cannot access the marker");
+                let error = finish_check(&ws, &id, None, 1, &|| false).unwrap_err();
+                assert_eq!(error.code, if cleanup == "busy" { ErrorCode::TimedOut } else { ErrorCode::FileChanged });
+            }
+            assert_eq!(std::fs::read(current.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
+            drop(copy);
+        }
+    }
+
+    #[test]
+    fn a_check_reports_its_wait_error_before_marker_cleanup() {
+        let directory = tempfile::tempdir().unwrap();
+        let e = Engine::shared(craft_anything_engine::testing::session(), specs());
+        let ws = Workspace::create(directory.path(), "Check", "Preserve the actual wait failure", TargetRef::None).unwrap();
+        e.session().ext.insert(Arc::new(InboxDir::for_project(&ws)));
+        let retained = Arc::new(Mutex::new(None));
+        let retained_by_progress = retained.clone();
+        let progress = move |_: craft_anything_engine::tool::Progress| {
+            let asks = Inbox::for_project(&ws, self_check::asks_dir(&ws.root));
+            let pending = asks.pending();
+            assert_eq!(pending.len(), 1);
+            let id = &pending[0].id;
+            let published = Answer { text: Some("The published report.".into()), ..Default::default() };
+            asks.answer_with(id, &published, "The published report.", |_, _, _| Ok(())).unwrap();
+            let changed = serde_json::to_vec(&Answer { text: Some("A different report.".into()), ..Default::default() }).unwrap();
+            let answer = asks.dir().join(format!("{id}.answer.json"));
+            std::fs::write(&answer, &changed).unwrap();
+            let mark = self_check::taken_mark(&ws.root, id).unwrap();
+            std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+            std::fs::write(&mark, b"cleanup has not run").unwrap();
+            *retained_by_progress.lock().unwrap() = Some((mark, answer, changed));
+        };
+        let error = e.call("rebuild_check", json!({"wait_minutes": 1}), CallOptions::new(Caller::Mcp).with_progress(&progress)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::GarbledOutput, "the wait's receipt mismatch cannot become an unanswered check");
+        assert!(error.message.contains("saved delivery record"), "{}", error.message);
+        let retained = retained.lock().unwrap();
+        let (mark, answer, changed) = retained.as_ref().unwrap();
+        assert_eq!(std::fs::read(mark).unwrap(), b"cleanup has not run", "a wait failure must return before marker cleanup");
+        assert_eq!(&std::fs::read(answer).unwrap(), changed, "the conflicting saved answer remains available for recovery");
+    }
+
+    #[test]
+    fn a_delayed_check_cannot_adopt_the_replacement_of_its_bound_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let e = Engine::shared(craft_anything_engine::testing::session(), specs());
+        let old = Workspace::create_at(directory.path(), "Old", "Old project", TargetRef::None, None).unwrap();
+        e.session().ext.insert(Arc::new(InboxDir::for_project(&old)));
+        old.clone().delete().unwrap();
+        let current = Workspace::create_at(directory.path(), "Current", "New project", TargetRef::None, None).unwrap();
+        let manifest = std::fs::read(current.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+        for params in [json!({"wait_minutes": 1}), json!({"project": current.root, "wait_minutes": 1})] {
+            let cancel = CancelToken::default();
+            // Bound the failing version too: a check that was incorrectly posted must not wait.
+            let stop_token = cancel.clone();
+            let stop = move |_: craft_anything_engine::tool::Progress| stop_token.cancel();
+            let error = e.call("rebuild_check", params, CallOptions::new(Caller::Mcp).with_cancel(cancel.clone()).with_progress(&stop)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::FileChanged);
+            assert!(error.message.contains("deleted, replaced"), "{}", error.message);
+            assert!(!self_check::asks_dir(&current.root).exists(), "the stale server must not post a check to the new project");
+        }
+        assert_eq!(std::fs::read(current.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
+    }
+
+    #[test]
+    fn a_check_reports_replacement_during_its_wait_without_removing_the_new_marker() {
+        let directory = tempfile::tempdir().unwrap();
+        let e = Engine::shared(craft_anything_engine::testing::session(), specs());
+        let old = Workspace::create_at(directory.path(), "Original", "Original project", TargetRef::None, None).unwrap();
+        e.session().ext.insert(Arc::new(InboxDir::for_project(&old)));
+        let retained = Arc::new(Mutex::new(None));
+        let retained_by_progress = retained.clone();
+        let progress = move |_: craft_anything_engine::tool::Progress| {
+            let asks = Inbox::for_project(&old, self_check::asks_dir(&old.root));
+            let pending = asks.pending();
+            assert_eq!(pending.len(), 1, "the check was posted before the lifecycle change");
+            let id = &pending[0].id;
+            old.clone().delete().unwrap();
+            let current = Workspace::create_at(&old.root, "Replacement", "New project", TargetRef::None, None).unwrap();
+            let mark = self_check::taken_mark(&current.root, id).unwrap();
+            std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+            std::fs::write(&mark, b"belongs to the replacement").unwrap();
+            let manifest = std::fs::read(current.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+            *retained_by_progress.lock().unwrap() = Some((current, mark, manifest));
+        };
+        let error = e.call("rebuild_check", json!({"wait_minutes": 1}), CallOptions::new(Caller::Mcp).with_progress(&progress)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::FileChanged, "a lifecycle failure is not an unanswered check: {}", error.message);
+        let retained = retained.lock().unwrap();
+        let (current, mark, manifest) = retained.as_ref().unwrap();
+        assert_eq!(std::fs::read(mark).unwrap(), b"belongs to the replacement", "cleanup cannot remove another generation's marker");
+        assert_eq!(&std::fs::read(current.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
+    }
+
+    #[test]
+    fn a_stale_default_does_not_block_a_check_for_an_explicit_different_project() {
+        for replaced in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let e = Engine::shared(craft_anything_engine::testing::session(), specs());
+            let old = Workspace::create_at(&directory.path().join("old"), "Old", "Old project", TargetRef::None, None).unwrap();
+            let other = Workspace::create_at(&directory.path().join("other"), "Other", "Other project", TargetRef::None, None).unwrap();
+            e.session().ext.insert(Arc::new(InboxDir::for_project(&old)));
+            old.clone().delete().unwrap();
+            if replaced {
+                Workspace::create_at(&old.root, "Replacement", "Replacement project", TargetRef::None, None).unwrap();
+            }
+            let asks = Inbox::for_project(&other, self_check::asks_dir(&other.root));
+            let answerer = std::thread::spawn(move || {
+                for _ in 0..200 {
+                    if let Some(request) = asks.pending().first() {
+                        asks.answer(&request.id, &Answer { text: Some("other project checked".into()), ..Default::default() }).unwrap();
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                false
+            });
+            let result = e.call("rebuild_check", json!({"project": other.root, "wait_minutes": 1}), CallOptions::new(Caller::Mcp));
+            assert!(answerer.join().unwrap(), "the explicit destination receives its check despite the stale default");
+            let output = result.unwrap().to_json();
+            assert_eq!(output["result"]["report"], "other project checked");
+            assert!(!self_check::asks_dir(&old.root).exists(), "the original or replacement default receives nothing");
+        }
+    }
+
+    #[test]
+    fn a_broken_default_identity_does_not_block_a_different_explicit_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let e = Engine::shared(craft_anything_engine::testing::session(), specs());
+        let bound = Workspace::create(directory.path(), "Bound", "Default project", TargetRef::None).unwrap();
+        let other = Workspace::create(directory.path(), "Other", "Explicit project", TargetRef::None).unwrap();
+        let manifest_path = bound.root.join(craft_anything_engine::workspace::MANIFEST);
+        let manifest = std::fs::read(&manifest_path).unwrap();
+        std::fs::write(&manifest_path, b"{incomplete").unwrap();
+        let inbox = InboxDir::new(bound.inbox_dir());
+        let error = inbox.inbox.project_identity().unwrap_err().code;
+        e.session().ext.insert(Arc::new(inbox));
+        std::fs::write(&manifest_path, &manifest).unwrap();
+
+        // Repairing that pathname cannot make a server with an unproven binding adopt it.
+        for params in [json!({"wait_minutes": 1}), json!({"project": bound.root, "wait_minutes": 1})] {
+            let cancel = CancelToken::default();
+            let stop_token = cancel.clone();
+            let stop = move |_: craft_anything_engine::tool::Progress| stop_token.cancel();
+            let result = e.call("rebuild_check", params, CallOptions::new(Caller::Mcp).with_cancel(cancel).with_progress(&stop));
+            assert_eq!(result.unwrap_err().code, error);
+            assert!(!self_check::asks_dir(&bound.root).exists());
+        }
+
+        let asks = Inbox::for_project(&other, self_check::asks_dir(&other.root));
+        let answerer = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if let Some(request) = asks.pending().first() {
+                    asks.answer(&request.id, &Answer { text: Some("explicit project checked".into()), ..Default::default() }).unwrap();
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            false
+        });
+        let result = e.call("rebuild_check", json!({"project": other.root, "wait_minutes": 1}), CallOptions::new(Caller::Mcp));
+        assert!(answerer.join().unwrap(), "the explicit destination receives its check despite the broken default binding");
+        assert_eq!(result.unwrap().to_json()["result"]["report"], "explicit project checked");
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), manifest);
+        assert!(!self_check::asks_dir(&bound.root).exists(), "the broken default receives nothing");
     }
 
     /// A check the run took but didn't finish isn't reported as "no build is running", and the

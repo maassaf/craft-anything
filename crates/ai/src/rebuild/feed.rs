@@ -85,6 +85,14 @@ pub fn apply(feed: &mut Vec<FeedItem>, e: &RunEvent) {
             // An agent error already explains itself; don't say it twice.
             let explained = matches!(feed.last(), Some(FeedItem::Error { .. }));
             if *paused {
+                // Returning a stopped turn's notes can fail. Keep that restart warning
+                // visible alongside Pause, even when an earlier agent error was displayed.
+                if message != "Paused."
+                    && !message.trim().is_empty()
+                    && !matches!(feed.last(), Some(FeedItem::Error { message: previous, .. }) if previous == message)
+                {
+                    feed.push(FeedItem::Error { message: message.clone(), remediation: None, log: None });
+                }
                 feed.push(FeedItem::Paused);
             } else if !ok && !explained {
                 feed.push(FeedItem::Error { message: message.clone(), remediation: None, log: None });
@@ -138,6 +146,7 @@ pub fn plan_from(input: &Value) -> Option<Vec<PlanStep>> {
 /// changes and at once when the run ends.
 pub(super) struct FeedLog {
     root: PathBuf,
+    workspace: Workspace,
     feed: LoadedFeed,
     saved_at: Option<std::time::Instant>,
     activity: Arc<Activity>,
@@ -148,7 +157,15 @@ pub(super) struct FeedLog {
 impl FeedLog {
     pub(super) fn open(ws: &Workspace) -> FeedLog {
         let activity = Arc::new(Activity::new(vec![ws.app_dir(), ws.root.clone()]));
-        FeedLog { root: ws.root.clone(), feed: load_for_write(ws), saved_at: None, activity, log: ActivityFile::new(&ws.root), pending_plans: HashMap::new() }
+        FeedLog {
+            root: ws.root.clone(),
+            workspace: ws.clone(),
+            feed: load_for_write(ws),
+            saved_at: None,
+            activity,
+            log: ActivityFile::for_project(ws),
+            pending_plans: HashMap::new(),
+        }
     }
 
     pub(super) fn activity(&self) -> Arc<Activity> {
@@ -200,8 +217,14 @@ impl FeedLog {
         self.save(true);
     }
 
-    pub(super) fn persist_submission(&mut self, request: &craft_anything_engine::inbox::Request, shown: &str, submission: &str) -> Result<(), ToolError> {
-        self.persist_submission_using(request, shown, submission, save)
+    pub(super) fn persist_submission(
+        &mut self,
+        request: &craft_anything_engine::inbox::Request,
+        shown: &str,
+        submission: &str,
+        guard: &craft_anything_engine::workspace::ProjectGuard,
+    ) -> Result<(), ToolError> {
+        self.persist_submission_using(request, shown, submission, guard, save_reserved)
     }
 
     fn persist_submission_using(
@@ -209,19 +232,21 @@ impl FeedLog {
         request: &craft_anything_engine::inbox::Request,
         shown: &str,
         submission: &str,
-        persist: impl FnOnce(&std::path::Path, &mut LoadedFeed) -> Result<(), ToolError>,
+        guard: &craft_anything_engine::workspace::ProjectGuard,
+        persist: impl FnOnce(&std::path::Path, &mut LoadedFeed, &craft_anything_engine::workspace::ProjectGuard) -> Result<(), ToolError>,
     ) -> Result<(), ToolError> {
+        guard.check(self.workspace.identity()?)?;
         let mut candidate = self.feed.clone();
         if !candidate.iter().any(|item| matches!(item, FeedItem::Ask { request: current, .. } if current.id == request.id)) {
             candidate.push(FeedItem::Ask { request: request.clone(), answer: None, submission: None });
         }
         submitted(&mut candidate, &request.id, shown, submission);
-        if let Err(error) = persist(&self.root, &mut candidate) {
+        if let Err(error) = persist(&self.root, &mut candidate, guard) {
             // Replacement can succeed before its directory sync fails. Refresh only replies
             // actually present on disk, preserving this run's unsaved events and read guard.
             // A pre-write failure must not turn the attempted reply into saved history.
-            if let Ok(ws) = Workspace::open(&self.root) {
-                for saved in load(&ws) {
+            if guard.check(self.workspace.identity()?).is_ok() {
+                for saved in load_for_write_reserved(&self.workspace, guard).iter().cloned() {
                     let FeedItem::Ask { request, submission: Some(_), .. } = &saved else { continue };
                     if let Some(local) = self.feed.iter_mut().find(|item| matches!(item, FeedItem::Ask { request: local, .. } if local.id == request.id)) {
                         *local = saved;
@@ -244,17 +269,17 @@ impl FeedLog {
         if !now && self.saved_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return;
         }
-        // Answers given elsewhere while it runs (the CLI, an agent's project_inbox_answer) went
-        // into the file; keep them. Errors another writer appended (a failed "always" notice)
-        // are kept in the file by the engine save; the live snapshot isn't refreshed here.
-        if let Ok(ws) = Workspace::open(&self.root) {
-            for item in load(&ws) {
+        let saved = (|| {
+            let guard = self.workspace.reserve()?;
+            // Merge only this run's original incarnation, never a new project at its path.
+            for item in load_for_write_reserved(&self.workspace, &guard).iter() {
                 if let FeedItem::Ask { request, answer: Some(a), submission: None } = item {
-                    answered(&mut self.feed, &request.id, &a);
+                    answered(&mut self.feed, &request.id, a);
                 }
             }
-        }
-        if let Err(e) = save(&self.root, &mut self.feed) {
+            save_reserved(&self.root, &mut self.feed, &guard)
+        })();
+        if let Err(e) = saved {
             log::warn!("couldn't save the project's feed: {}", e.message);
             if !self.feed.iter().any(|item| matches!(item, FeedItem::Error { message, .. } if message == &e.message)) {
                 // Keep the latest run event last: a persistence notice does not explain a
@@ -532,6 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_old_run_does_not_import_or_overwrite_a_replacements_replies() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(directory.path(), "Old", "Old request", TargetRef::None, None).unwrap();
+        let mut log = FeedLog::open(&old);
+        log.record(&RunEvent::Note { shown: "Old follow-up".into(), pictures: vec![] });
+        old.delete().unwrap();
+        let current = Workspace::create_at(directory.path(), "Current", "Current request", TargetRef::None, None).unwrap();
+        let inbox = Inbox::for_project(&current, current.inbox_dir());
+        let question = inbox.post(craft_anything_engine::inbox::RequestKind::Question, "New project's question", "", vec![], true, None).unwrap();
+        inbox.answer_recorded(&current, &question, &Answer { text: Some("New reply".into()), ..Default::default() }, "New reply").unwrap();
+        let saved = std::fs::read(current.root.join(FEED_FILE)).unwrap();
+        log.record(&RunEvent::Finished { ok: true, message: "Old run ended".into(), paused: false });
+        assert!(
+            !log.items().iter().any(|item| matches!(item, FeedItem::Ask { request, .. } if request.id == question)),
+            "a stale run must not import a replacement project's saved reply"
+        );
+        assert_eq!(std::fs::read(current.root.join(FEED_FILE)).unwrap(), saved, "a stale run must leave the replacement feed unchanged");
+        assert!(log.items().iter().any(|item| matches!(item, FeedItem::Error { .. })), "the failed old save remains visible");
+    }
+
+    #[test]
     fn a_late_ask_keeps_the_saved_reply_without_an_unanswered_copy() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "x", "Keep my reply", TargetRef::None).unwrap();
@@ -540,8 +586,8 @@ mod tests {
         let id = inbox.post(craft_anything_engine::inbox::RequestKind::Question, "Which colour?", "", vec![], true, None).unwrap();
         let relayed = inbox.pending().into_iter().find(|request| request.id == id).unwrap();
         let submission = inbox
-            .answer_with(&id, &Answer { text: Some("Blue".into()), ..Default::default() }, "Blue", |request, submission| {
-                log.persist_submission(request, "Blue", submission)
+            .answer_with(&id, &Answer { text: Some("Blue".into()), ..Default::default() }, "Blue", |request, submission, guard| {
+                log.persist_submission(request, "Blue", submission, guard.unwrap())
             })
             .unwrap();
 
@@ -572,8 +618,8 @@ mod tests {
         let mut log = FeedLog::open(&ws);
         let before = log.items().to_vec();
         std::fs::create_dir(ws.root.join(FEED_FILE)).unwrap();
-        let result = inbox.answer_with(&id, &Answer { text: Some("Blue".into()), ..Default::default() }, "Blue", |request, submission| {
-            log.persist_submission(request, "Blue", submission)
+        let result = inbox.answer_with(&id, &Answer { text: Some("Blue".into()), ..Default::default() }, "Blue", |request, submission, guard| {
+            log.persist_submission(request, "Blue", submission, guard.unwrap())
         });
         assert!(result.is_err());
         assert_eq!(log.items(), before.as_slice());
@@ -594,9 +640,9 @@ mod tests {
         let event = RunEvent::Agent(AgentEvent::TextDelta { text: "Still building.".into() });
         apply(&mut log.feed, &event);
         let answer = Answer { text: Some("Blue".into()), ..Default::default() };
-        let result = inbox.answer_with(&id, &answer, "Blue", |request, submission| {
-            log.persist_submission_using(request, "Blue", submission, |root, candidate| {
-                save(root, candidate)?;
+        let result = inbox.answer_with(&id, &answer, "Blue", |request, submission, guard| {
+            log.persist_submission_using(request, "Blue", submission, guard.unwrap(), |root, candidate, guard| {
+                save_reserved(root, candidate, guard)?;
                 Err(ToolError::new(ErrorCode::FileError, "Sync after replacement failed."))
             })
         });
@@ -611,7 +657,8 @@ mod tests {
         assert!(displayed.iter().any(|item| matches!(item, FeedItem::Ask { request, answer: None, .. } if request.id == id)));
         assert!(displayed.iter().any(|item| matches!(item, FeedItem::Error { message, .. } if message.contains("Blue") && message.contains("is saved"))));
 
-        let submission = inbox.answer_with(&id, &answer, "Blue", |request, submission| log.persist_submission(request, "Blue", submission)).unwrap();
+        let submission =
+            inbox.answer_with(&id, &answer, "Blue", |request, submission, guard| log.persist_submission(request, "Blue", submission, guard.unwrap())).unwrap();
         assert!(for_display(&ws).iter().any(|item| matches!(item, FeedItem::Ask { request, answer: Some(shown), submission: Some(saved) }
             if request.id == id && shown == "Blue" && saved == &submission)));
         assert_eq!(log.items().iter().filter(|item| matches!(item, FeedItem::Ask { request, .. } if request.id == id)).count(), 1);
