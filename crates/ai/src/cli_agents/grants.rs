@@ -146,6 +146,9 @@ const DECLARED: &[Declared] = &[
     // `kimi acp` takes our server in `session/new` and asks with `session/request_permission`;
     // its print mode (`kimi -p`) has neither, so it isn't used. No live run has checked either yet.
     Declared { id: "kimi-code", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
+    // `mcode acp` takes our server in `session/new`, but in live runs it edited and ran commands
+    // without `session/request_permission`, in its `auto` and its Ask permission mode alike.
+    Declared { id: "minimax-code", path: Path::Acp, tool_server: Given::Yes, approvals: Given::No, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
     // Its headless profile takes a patch overlay that holds the server, but no run has checked
     // that what it wants to do reaches our approval policy.
     Declared {
@@ -321,7 +324,10 @@ mod tests {
                 Path::Acp => {
                     assert!(a.requires_acp(), "{} is declared as ACP, so every run of it is one", row.id);
                     assert_eq!(row.tool_server, Given::Yes, "{}: an ACP session always carries our server", row.id);
-                    assert_eq!(row.approvals, Given::Yes, "{}: ACP asks us before a change", row.id);
+                    // MiniMax Code's session doesn't ask before a change (see its row).
+                    if row.id != "minimax-code" {
+                        assert_eq!(row.approvals, Given::Yes, "{}: ACP asks us before a change", row.id);
+                    }
                     assert_eq!(row.mid_turn_notes, Given::No, "{}: no ACP run takes a note mid-turn", row.id);
                 }
             }

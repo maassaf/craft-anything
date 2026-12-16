@@ -37,6 +37,10 @@ pub const ACP_AGENTS: &[(&str, &[&str])] = &[
     ("devin", &["acp"]),
     // Its model goes by `session/set_config_option`, so it has no row in `ACP_MODEL_FLAGS`.
     ("kimi-code", &["acp"]),
+    // Its model goes by `session/set_config_option` too. `mcode`, its program's name, is the same
+    // agent (an id its adapter answers to).
+    ("minimax-code", &["acp"]),
+    ("mcode", &["acp"]),
 ];
 
 /// Agents whose ACP mode takes the backend's model (`cli_model`), and the flag after the ACP

@@ -14,6 +14,7 @@ mod grok;
 mod hermes;
 mod kimi_code;
 mod maki;
+mod minimax_code;
 mod opencode;
 mod zcode;
 pub use aider::Aider;
@@ -25,6 +26,7 @@ pub use grok::Grok;
 pub use hermes::Hermes;
 pub use kimi_code::KimiCode;
 pub use maki::Maki;
+pub use minimax_code::MiniMaxCode;
 pub use opencode::OpenCode;
 pub use zcode::ZCode;
 
@@ -366,6 +368,7 @@ impl AgentAdapters {
                 Arc::new(Devin),
                 Arc::new(KimiCode),
                 Arc::new(ZCode::new()),
+                Arc::new(MiniMaxCode),
             ],
         }
     }
