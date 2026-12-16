@@ -4,7 +4,7 @@ The shared plan for reaching the product described in the README, for people and
 `docs/STATUS.md` says what works today; this file says what comes next, who owns it and what an
 agent may pick up; [roadmap-history.md](roadmap-history.md) keeps what's finished. Rebuilt on
 2026-11-02 from `main` at `2e4afc5`. The release state (R5.1 and the phase table) was refreshed on
-2026-12-07: v0.6.1 is the latest published release and v0.7.0 is a draft.
+2026-12-08: v0.7.0 is the latest published release.
 
 ## How to use this file
 
@@ -73,7 +73,7 @@ Issues are ranked by people affected and how badly, after leaving out what's alr
 
 | Phase | Item | Depends on | Why here |
 |---|---|---|---|
-| 0 Ship | R5.1 The next release | — | v0.7.0 is a draft built from `release` (`0f79f1e`); publishing waits for the packaged Deep-build check on macOS and Windows |
+| 0 Ship | R5.1 The next release | — | v0.7.0 was published on 2026-12-08 from `release` (`147ae6f`) without the packaged Deep-build check; that check, and closing tickets once reporters confirm, are still owed |
 | 0 | R5.2 Keeping contributions moving | — | `main` isn't protected, first-time contributors' CI is held, and a waiting PR fixes a safety bug |
 | 1 Builds that work | R5.3 A builder that can't make progress stops | — | Costs people money or quota on every backend; small |
 | 1 | R5.4 Local models can build | R5.3 *(soft)* | Largest open gap, with no fix anywhere yet |
@@ -97,9 +97,8 @@ Issues are ranked by people affected and how badly, after leaving out what's alr
 ### R5.1 The next release
 Owner: maintainers · Status: in progress
 The Windows start-up crash (#414) and a builder resuming another's session (#471) shipped in
-v0.4.0; the latest published release is v0.6.1. The workspace version on `main` is 0.7.0 and a
-draft release, v0.7.0, exists. Publishing it is the cheapest help we can still give anyone, so
-nothing below should hold it up for long.
+v0.4.0; the latest published release is v0.7.0 (2026-12-08, tag `v0.7.0` at `147ae6f`, the same
+tree as `main` at `214a549`).
 - [x] #490 merged (`549ae5e`) with the CLI fix the review asked for: a string-or-object input is
       `any`, so a JSON object given to `--left` stays an object (tested both ways). What it reports
       is 0.2.0's, fixed by #93 (`f6725c2`): on Windows the
@@ -107,16 +106,20 @@ nothing below should hold it up for long.
       approval tool, which Claude Code doesn't list but calls), and a real Deep build reached Ready
       with `core_action_approve` answering five prompts. The reporter was asked for `--version`.
       macOS is still owed (R5.7)
-- [ ] Cut the next release (`docs/releasing.md`). The v0.7.0 draft was built from `release` at
-      `0f79f1e` (50 assets), and `release` has since diverged from `main`: bring `main` into it,
-      let the draft finish, run the packaged Deep-build check on macOS and on Windows, and only
-      then publish. A full-app test of `main` on Windows 11 passed on 2026-12-06, but it ran from
-      source, not from the packages, so it does not replace that check. macOS is still owed (R5.7)
+- [x] Cut v0.7.0 (`docs/releasing.md`): `main` at `214a549` merged into `release` (`147ae6f`),
+      every release job green, published 2026-12-08. It was published before the packaged
+      Deep-build check
+- [ ] Run the packaged Deep-build check (`docs/releasing.md`) on the published 0.7.0 packages, on
+      macOS and on Windows, and record the result here. A full-app test of `main` on Windows 11
+      passed on 2026-12-06 from source, which does not replace it. #2752 (the window never opens
+      on Intel Macs; fix in #2839) is not in 0.7.0
 - [ ] See that the launcher offers the new version: #74, #104 and #420 installed through it, and
       nothing in this repository says how it picks one
-- [ ] After it ships, close what it fixes: #166, #346, #420, #478. #74, #104 and #222 give no
-      detail, so they may have another cause: keep them open until their fixes are validated
-      against the published release, following `docs/releasing.md`.
+- [ ] After 0.7.0 shipped, closed #1830 (fix #1855) and #2498 (fix #2376), each checked against
+      the `v0.7.0` tag. Asked to retest on 0.7.0 and kept open until a reporter confirms: #95,
+      #166, #346, #420, #460, #916. Still open with work left: #1837 (only the Cargo check, #1846,
+      is in), #2504 (other providers). #74, #104 and #222 give no detail: keep them open until
+      their fixes are validated against the published release.
       Ask #201 whether `3861132` (#379) ended its early compression (a guess at the link)
 - [ ] Close the tickets 0.3.0 already fixed, and the spam: #47, #53, #66, #95, #112, #113, #130,
       #133, #138, #152, #179, #182, #185, #202, #214, #329, #344, #377, #378, #400, #449; spam #194,
