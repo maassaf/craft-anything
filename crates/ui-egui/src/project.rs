@@ -1674,6 +1674,7 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         {
             app.ask_pin(&ws.root);
         }
+        fresh_conversation_row(app, ui, ws);
         crate::manage::rows(app, ui, ws);
         if !app.beginner()
             && widgets::action_row(ui, "microscope", "Open in the workbench", false).on_hover_text(tr("The full toolset, evidence and logs.")).clicked()
@@ -1698,6 +1699,31 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         limits_card(app, ui, ws);
     });
     ui.add_space(theme::space::LG);
+}
+
+/// Start the builder's next turn in a new conversation (#2436): a long one is sent again on every
+/// turn. Only for a project that has had a builder turn, and not while it builds or waits to;
+/// once asked, a line says so instead.
+fn fresh_conversation_row(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
+    let m = &ws.manifest;
+    if app.runs.is_busy(&ws.root) || (m.agent_session.is_none() && m.last_reply.is_empty()) {
+        return;
+    }
+    if m.fresh_conversation {
+        let t = Tokens::get(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.add_space(theme::space::SM + theme::ControlSize::Medium.icon());
+            let words = tr("The builder's next turn starts a new conversation.");
+            ui.add(egui::Label::new(RichText::new(words).color(t.text_faint).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap());
+        });
+        return;
+    }
+    if widgets::action_row(ui, "message-square", "Start a new builder conversation", false)
+        .on_hover_text(tr("The builder's next turn starts fresh from the brief and what the project kept, instead of carrying the whole earlier conversation. Long builds cost much less this way."))
+        .clicked()
+    {
+        app.act(craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL, serde_json::json!({"project": ws.root}), tr("Start a new builder conversation"));
+    }
 }
 
 /// How to see what was made: open the built site, or start the built program.

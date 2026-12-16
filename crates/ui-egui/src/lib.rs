@@ -1412,6 +1412,15 @@ impl CraftApp {
                 }
                 self.toast(tr("Called done. A new message carries on from here."), false);
             }
+            (craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL, Ok(v)) => {
+                // The tool saved the request and its line in the feed: show both.
+                if let Some(ws) = self.workspace.as_mut().filter(|w| v["project"].as_str().is_some_and(|p| w.root == std::path::Path::new(p))) {
+                    let _ = ws.reload();
+                    let ws = ws.clone();
+                    self.read_conversation(&ws);
+                }
+                self.toast(tr("The builder's next turn starts a new conversation."), false);
+            }
             ("project_approvals_set", r) => self.approval_set(r),
             ("project_questions_set", Ok(v)) => {
                 // What was saved (the person's other changes on disk come along).

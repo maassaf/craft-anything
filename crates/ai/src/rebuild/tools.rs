@@ -92,6 +92,17 @@ pub fn specs() -> Vec<ToolSpec> {
             run: rebuild_stop,
         },
         ToolSpec {
+            id: FRESH_CONVERSATION_TOOL,
+            title: "Start a new builder conversation",
+            summary: "Have a project's next builder turn start a new conversation instead of continuing the saved one. A long conversation is sent again on every turn, so it costs more each time; the new one gets the brief and what the project kept of the earlier conversation, and carries on from what's in the project. Nothing is deleted. Refused while the project is building or waiting to build in this session; takes effect from the next build, also from the CLI and over MCP, and the project's feed says so.",
+            beginner: "Lets the builder start its next turn with a fresh conversation, which costs less.",
+            toolset: Toolset::Projects,
+            effects: Effects::WRITES_FILESYSTEM,
+            requires: Requires::Nothing,
+            input_schema: schema_of::<ProjectParams>,
+            run: rebuild_conversation_restart,
+        },
+        ToolSpec {
             id: QUESTION_TOOL,
             title: "Ask about a build",
             summary: "Ask a question about a project's build (\"where are the latest files?\", \"why this engine?\") without starting a build or a round, and without changing anything. Claude Code answers from a copy of the builder's own session, which isn't kept, reading files only (none in Clean room); an AI with an API key answers with the tools that change nothing. Other coding agents are refused. Safe while a build runs: it doesn't interrupt it. Returns the answer, how it was answered and its cost, and keeps it in the project (`rebuild_questions_list`); `usage_not_kept` says why when the cost couldn't be added to the project's usage.",
@@ -552,6 +563,19 @@ fn rebuild_note_withdraw(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         Some(note) => Ok(ToolOutput::Value(json!({"withdrawn": note.text}))),
         None => Err(ToolError::new(ErrorCode::BadInput, format!("Note {} isn't waiting: the agent has read it, or it isn't from this session.", p.id))),
     }
+}
+
+/// The tool that makes a project's next builder turn start a new conversation (#2436).
+pub const FRESH_CONVERSATION_TOOL: &str = "rebuild_conversation_restart";
+
+fn rebuild_conversation_restart(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    let p: ProjectParams = parse_params(params)?;
+    let mut ws = open(&p.project)?;
+    let runs = runs(ctx);
+    let mut set = runs.0.lock().unwrap_or_else(PoisonError::into_inner);
+    refresh(ctx, &mut set);
+    set.start_fresh_conversation(&mut ws)?;
+    Ok(ToolOutput::Value(json!({"project": ws.root.display().to_string(), "fresh_conversation": true})))
 }
 
 fn rebuild_stop(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {

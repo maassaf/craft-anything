@@ -166,6 +166,17 @@ impl RunSet {
         self.is_running(root) || self.position(root).is_some()
     }
 
+    /// Have the project's next builder turn start a new conversation (#2436). Refused while it's
+    /// working or waiting: a running turn keeps its conversation, and a queued run was set up
+    /// from the project as it was.
+    pub fn start_fresh_conversation(&self, ws: &mut Workspace) -> Result<(), ToolError> {
+        if self.is_busy(&ws.root) {
+            return Err(ToolError::new(ErrorCode::BadInput, "This project is building, so its builder's conversation can't be changed now.")
+                .with_remediation("Pause the build (or wait until it finishes), then ask for a new conversation."));
+        }
+        ws.start_fresh_conversation()
+    }
+
     /// How many are working.
     pub fn active(&self) -> usize {
         self.runs.values().filter(|r| r.is_running()).count()
@@ -580,6 +591,31 @@ mod tests {
         assert_eq!(set.start(&hub, e.clone(), RunOptions::default()).unwrap(), Started::Queued { position: 2 });
         set.poll(&hub);
         assert_eq!(fake.started(), [a.root.clone(), c.root.clone()], "C goes first");
+        set.stop_all();
+    }
+
+    /// #2436: a new builder conversation can't be asked for while the project builds or waits to,
+    /// and nothing is saved; once its run is done, it can.
+    #[test]
+    fn a_new_builder_conversation_is_refused_while_the_project_builds() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = Workspace::create(d.path(), "A", "A game", TargetRef::None).unwrap();
+        let mut b = Workspace::create(d.path(), "B", "A game", TargetRef::None).unwrap();
+        let fake = StandIns::new();
+        let hub = hub();
+        let mut set = RunSet::new(1).with_starter(fake.starter());
+        set.start(&hub, a.clone(), RunOptions::default()).unwrap();
+        assert_eq!(set.start(&hub, b.clone(), RunOptions::default()).unwrap(), Started::Queued { position: 1 });
+        for ws in [&mut a, &mut b] {
+            let e = set.start_fresh_conversation(ws).unwrap_err();
+            assert!(e.message.contains("is building"), "{e:?}");
+            assert!(!Workspace::open(&ws.root).unwrap().manifest.fresh_conversation, "nothing saved for {}", ws.manifest.name);
+        }
+        fake.finish(&a.root);
+        set.poll(&hub);
+        assert!(!set.is_busy(&a.root));
+        set.start_fresh_conversation(&mut a).unwrap();
+        assert!(Workspace::open(&a.root).unwrap().manifest.fresh_conversation);
         set.stop_all();
     }
 

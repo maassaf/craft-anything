@@ -113,6 +113,10 @@
       "description": "The builder has read the original's code (a decompiled function) in this project, in any run.\nDeep mode reminds a builder that hasn't; kept here because every request starts a new run, so\na run-only flag repeated the reminder after each request. An older build drops it when it\nsaves, which costs at most one more reminder, so the format version stays.",
       "type": "boolean"
     },
+    "fresh_conversation": {
+      "description": "The person asked for the builder's next turn to start a new conversation instead of\ncontinuing the saved one (#2436): a long conversation is sent again on every turn, so it\ngrows costly. The next build sends the brief and what the project kept, and clears this\nonce that turn is done. The person's, like the budget ([`Workspace::start_fresh_conversation`]).\nAn older build drops it when it saves, which only means the next turn continues as before.",
+      "type": "boolean"
+    },
     "generate_assets": {
       "description": "The person lets the builder generate pictures and 3D models (paid, so off until they turn\nit on; it also needs a key for an asset provider).",
       "type": "boolean",

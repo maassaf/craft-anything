@@ -619,6 +619,13 @@ pub struct Manifest {
     /// saves, which costs at most one more reminder, so the format version stays.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decompiled: bool,
+    /// The person asked for the builder's next turn to start a new conversation instead of
+    /// continuing the saved one (#2436): a long conversation is sent again on every turn, so it
+    /// grows costly. The next build sends the brief and what the project kept, and clears this
+    /// once that turn is done. The person's, like the budget ([`Workspace::start_fresh_conversation`]).
+    /// An older build drops it when it saves, which only means the next turn continues as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_conversation: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -675,6 +682,7 @@ impl Manifest {
             awaiting_check: false,
             not_working_checks: 0,
             decompiled: false,
+            fresh_conversation: false,
         }
     }
 
@@ -710,6 +718,7 @@ impl Manifest {
         self.approvals.clone_from(&other.approvals);
         self.name.clone_from(&other.name);
         self.website_language.clone_from(&other.website_language);
+        self.fresh_conversation = other.fresh_conversation;
     }
 }
 
@@ -1509,6 +1518,23 @@ impl Workspace {
         self.write_manifest_locked(&self.manifest)
     }
 
+    /// Have the builder's next turn start a new conversation instead of continuing the saved one
+    /// (#2436): the next build sends the brief, then what the project kept of the earlier
+    /// conversation, so it carries on from app/. Nothing is deleted: the saved session stays until
+    /// that turn replaces it. Saved as the person's (see [`Workspace::set_person`]), and said in
+    /// the project's feed. Whoever calls this makes sure no build of the project is running: a
+    /// running turn keeps the conversation it has, and only a build started later reads this.
+    pub fn start_fresh_conversation(&mut self) -> Result<(), ToolError> {
+        self.set_person(|m| m.fresh_conversation = true)?;
+        let mut feed = crate::feed::load_for_write(self);
+        feed.push(crate::feed::FeedItem::Step { step: Step::Build, text: FRESH_CONVERSATION_NOTE.into() });
+        // The request is saved; a feed that can't take the line doesn't undo it.
+        if let Err(e) = crate::feed::save(&self.root, &mut feed) {
+            log::warn!("Couldn't note the new builder conversation in {}: {}", self.root.display(), e.message);
+        }
+        Ok(())
+    }
+
     /// As [`Workspace::set_person`], but `f` sees the person's fields as saved now and may refuse
     /// the change (nothing is written then). A check of what may change belongs here, not on an
     /// earlier read: the person may have saved since. A project file that can't be read now is an
@@ -1704,6 +1730,9 @@ impl Workspace {
         v
     }
 }
+
+/// What the feed says once the person asked for a new builder conversation.
+pub const FRESH_CONVERSATION_NOTE: &str = "The builder's next turn starts a new conversation. It gets the brief and what the project kept of the earlier one, then carries on from what's in the project.";
 
 /// The coding agent's session, copied into the project ([`Workspace::agent_session_path`]).
 pub const AGENT_SESSION_FILE: &str = "agent-session.jsonl";
@@ -2897,6 +2926,28 @@ mod tests {
         let u = ProjectUsage::read(root).known().unwrap();
         assert!((u.cost_usd - 2.0).abs() < 1e-6, "{u:?}");
         assert!(u.priced);
+    }
+
+    /// #2436: asking for a new builder conversation is the person's: a run's save from an older
+    /// copy keeps it, and the feed says the next turn starts fresh.
+    #[test]
+    fn a_new_builder_conversation_is_the_persons_and_noted_in_the_feed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        let mut feed = crate::feed::load_for_write(&ws);
+        feed.push(crate::feed::FeedItem::Agent { text: "Built it.".into(), streaming: false });
+        crate::feed::save(&ws.root, &mut feed).unwrap();
+        let run = ws.clone();
+        ws.start_fresh_conversation().unwrap();
+        run.save().unwrap();
+        assert!(Workspace::open(&ws.root).unwrap().manifest.fresh_conversation, "a stale save keeps it");
+        let feed = crate::feed::load(&ws);
+        assert!(matches!(feed.last(), Some(crate::feed::FeedItem::Step { step: Step::Build, text }) if text == FRESH_CONVERSATION_NOTE), "{feed:?}");
+        let text = std::fs::read_to_string(ws.root.join(MANIFEST)).unwrap();
+        assert!(text.contains("\"fresh_conversation\": true"), "{text}");
+        ws.set_person(|m| m.fresh_conversation = false).unwrap();
+        let text = std::fs::read_to_string(ws.root.join(MANIFEST)).unwrap();
+        assert!(!text.contains("fresh_conversation"), "not written when off: {text}");
     }
 
     /// A usage save waits for the project's usage lock, so a writer in another process can't land

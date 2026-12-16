@@ -701,6 +701,21 @@ Every round spends the person's money or quota. One that can't do anything shoul
       `r5.3-build-spending-limit.md`, and `r5.3-limit-cards.md` for the cards)
 - [ ] Watch a real long build step (a Claude Code subagent's `find /` on Windows, as in #2429) and
       check the note appears once, names the command, and stops after Pause
+- [x] #2436 (point 1): the person can have the builder's next turn start a new conversation (the
+      project page's "Start a new builder conversation", `rebuild_conversation_restart` in the CLI
+      and over MCP), since a long one is sent again on every turn (44.6M input tokens in one round,
+      3.6-5.4M per round with a new conversation each time). A person-owned `fresh_conversation` in
+      craft.json; the next run gives the agent no resume id and sends the brief with what the
+      project kept (the handoff, else the last reply), and clears it after that turn. Refused while
+      the project builds or waits to in that session - claimed: ilijachrchev, branch
+      feature/2436-fresh-builder-conversation
+- [ ] #2436: a build running in another process (the desktop app, while the CLI or an MCP client
+      asks) isn't seen by `rebuild_conversation_restart`, which only knows its own session's runs.
+      The running turn keeps its conversation either way (the request is read when a run starts),
+      but the refusal should come from a record every process can read
+- [ ] #2436: live check owed - a real Claude Code build after "Start a new builder conversation":
+      the next turn has no `--resume`, reads the project's notes first, and its input tokens drop
+- [ ] #2436: points 2 to 5 of the issue aren't on the roadmap yet: add a line for each that fits
 - [x] The command limit's note on a builder that has our tools (Codex, OpenCode) says the limit
       reaches the commands it runs through Craft Anything, as Codex builds do since #2864, and not
       its own shell commands; it said the limit reached none of them (#2973) — claimed:

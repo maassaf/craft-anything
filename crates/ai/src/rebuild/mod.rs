@@ -395,7 +395,9 @@ impl RebuildRun {
                 // the run which conversation it continues. Only a genuinely fresh build (no
                 // continuation and no study kept in this mode) starts a new one.
                 let continuing = opts.continuing || (opts.message.is_none() && kept_without_api.in_mode);
-                if !continuing && !ws.capture_dir().exists() {
+                // A new conversation the person asked for (#2436) starts without the transcript,
+                // as a fresh build does; the run says so and briefs it from the project.
+                if ws.manifest.fresh_conversation || (!continuing && !ws.capture_dir().exists()) {
                     let _ = std::fs::remove_file(ws.transcript_path());
                 }
                 Some(hub.start_builder(&entry, opts.beginner, Some(ws.transcript_path()), run_deep, Some(notes::notes_dir(&ws.inbox_dir())), gate.clone())?)
@@ -1063,7 +1065,8 @@ impl Worker {
             logs: Some(crate::failure_log::dir_in(&config_dir)),
             key: crate::cli_agents::acp::key_for(&self.keys, &entry.config.model, &entry.config.name, entry.config.kind),
             cost_totals: Some(crate::cli_agents::claude_cost::path_in(&config_dir)),
-            resume: ws.manifest.agent_session_for_mode(&entry.config.model, deep).map(str::to_string),
+            // The person asked for a new conversation (#2436): the saved one isn't continued.
+            resume: ws.manifest.agent_session_for_mode(&entry.config.model, deep).filter(|_| !ws.manifest.fresh_conversation).map(str::to_string),
             preamble: Some(
                 "You work inside Craft Anything for a person who doesn't code. The message below is your task.
 
@@ -1221,7 +1224,10 @@ impl Worker {
         if resumed && let Some(a) = &keeper {
             self.restore_session(ws, a.as_ref());
         }
-        self.step(ws, Step::Build, Status::Building, "Getting the builder ready…")?;
+        // The person asked for a new conversation (#2436). A brand-new build gets the brief anyway.
+        let mut fresh_asked = ws.manifest.fresh_conversation;
+        let start_fresh = fresh_asked && !first;
+        self.step(ws, Step::Build, Status::Building, if start_fresh { FRESH_CONVERSATION_STEP } else { "Getting the builder ready…" })?;
         // A coding agent that never saved a session starts over, so it needs the brief.
         let has_history = resumable && (api_loop || resumed);
         let mut agent: Box<dyn Conversation> = match api {
@@ -1246,6 +1252,12 @@ impl Worker {
         // The project's settings as they are now, for an agent that carries on its session.
         let now = || kind.follow_up_sections(&cx).iter().map(|s| format!("\n\n{s}")).collect::<String>() + &pictures_reminder(ws, sees_pictures);
         let mut prompt = match &opts.message {
+            // A new conversation the person asked for: the brief, then what the project kept.
+            _ if start_fresh => {
+                let handoff = keeper.as_ref().and_then(|a| a.handoff(&kept_session(ws)?, HANDOFF_CHARS));
+                let s = started_fresh(&brief(kind, &cx, opts.message.as_deref()), &ws.manifest.last_reply, handoff.as_deref());
+                if api_loop { format!("{API_BUILDER}{}\n\n{s}", if sees_pictures { "" } else { BLIND_BUILDER }) } else { s }
+            }
             // An agent with a saved session gets the follow-up; one without (an API loop) starts
             // from the brief with the request added.
             Some(m) if !first && has_history => follow_up(m, kind, api_loop) + &now(),
@@ -1308,6 +1320,12 @@ impl Worker {
                 ws.manifest.awaiting_check = false;
                 let language_files = stacks::language_files(&ws.app_dir());
                 let reply = self.builder_turn(ws, agent.as_mut(), &prompt, deep, fresh.take(), &mut fingerprints);
+                // The new conversation the person asked for has had its turn, or has started (a
+                // paused or failed turn whose agent saved its new session): later runs continue
+                // it. A turn that failed before anything started leaves the request for the next.
+                if (reply.is_ok() || agent.session_id().is_some()) && std::mem::take(&mut fresh_asked) {
+                    self.fresh_conversation_started(ws, agent.as_ref());
+                }
                 // Kept even when the turn failed: the conversation is still worth carrying.
                 if let Some(a) = &keeper {
                     self.keep_session(ws, a.as_ref());
@@ -1658,6 +1676,21 @@ impl Worker {
             }
         }
         Err(ToolError::new(ErrorCode::ProgramFailed, EMPTY_TURN).with_remediation(EMPTY_TURN_FIX))
+    }
+
+    /// The turn of a new conversation the person asked for (#2436) is done: clear the request, and
+    /// the old session when the agent reported none of its own, so no later run continues it. The
+    /// project keeps one session with the mode it ran in, so clearing both forgets it in either
+    /// mode, and a mode left over without a session can't outlive the request.
+    fn fresh_conversation_started(&self, ws: &mut Workspace, agent: &dyn Conversation) {
+        if agent.session_id().is_none() {
+            ws.manifest.agent_session = None;
+            ws.manifest.agent_session_deep = None;
+        }
+        if let Err(e) = ws.set_person(|m| m.fresh_conversation = false) {
+            let text = format!("Couldn't record that the new builder conversation has started ({}), so the next build starts another one.", e.message);
+            self.emit(RunEvent::Agent(AgentEvent::Status { text }));
+        }
     }
 
     /// The spending limit on builds billed to an API key, before a builder turn (#399). A build at
@@ -2478,6 +2511,10 @@ fn kept_session_bytes(ws: &Workspace) -> Option<Vec<u8>> {
 fn kept_session(ws: &Workspace) -> Option<String> {
     kept_session_bytes(ws).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
+
+/// The feed's line when a build starts the new conversation the person asked for (#2436).
+const FRESH_CONVERSATION_STEP: &str =
+    "Starting a new conversation with the builder, as you asked. It gets the brief and what the project kept of the earlier one…";
 
 /// What an API-backend builder is told first: its tools differ from an agent app's.
 const API_BUILDER: &str = "Your tools: build_files_list, build_files_search, build_file_read, build_file_write and build_file_edit for the project's files (paths relative to the project folder, e.g. app/src/main.rs), and build_command_run for commands, which run in app/ (never start dev servers or watchers). Where the steps below mention Read, Write, Edit or Bash, use these. For the checklist step use build_checklist (the same shape as TodoWrite: todos with content, activeForm and status) and call it again as you go. Ask the person with core_person_ask only when a choice really changes the result. Other Craft Anything tools are available too; enable a toolset with enable_toolset when you need it. rebuild_check isn't available in this loop: Craft Anything checks your build after each turn instead.";

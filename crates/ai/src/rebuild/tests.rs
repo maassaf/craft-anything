@@ -3124,6 +3124,107 @@ mod picking_up_a_build {
         }
     }
 
+    /// A resumable stand-in that keeps a handoff, as Claude Code's kept session gives one.
+    struct HandingOverStandIn {
+        seen: Arc<craft_anything_platform::sync::Mutex<Vec<Option<String>>>>,
+    }
+
+    impl crate::cli_agents::AgentAdapter for HandingOverStandIn {
+        fn ids(&self) -> &'static [&'static str] {
+            &["stand-in"]
+        }
+        fn args(&self, cx: &crate::cli_agents::ArgsCx) -> Vec<String> {
+            self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(cx.resume.map(str::to_string));
+            vec![cx.prompt.to_string()]
+        }
+        fn streams_json(&self) -> bool {
+            false
+        }
+        fn resumes(&self) -> bool {
+            true
+        }
+        fn handoff(&self, saved: &str, _max: usize) -> Option<String> {
+            Some(format!("KEPT HANDOFF: {}", saved.trim()))
+        }
+    }
+
+    /// #2436: after the person asks for a new builder conversation, the next turn isn't given the
+    /// saved session to resume, and its message is the brief with what the project kept of the
+    /// earlier conversation. The request is cleared once that turn is done, with the old session,
+    /// which the stand-in replaced with none. Without the request, the saved session is resumed.
+    #[test]
+    fn a_new_builder_conversation_starts_from_the_brief_and_the_handoff() {
+        for asked in [false, true] {
+            let b = bench();
+            let mut ws = worked_on(&b);
+            ws.manifest.agent_session_by = Some("stand-in".into());
+            ws.manifest.last_reply = "Made the board and the pieces.".into();
+            ws.save().unwrap();
+            std::fs::write(ws.agent_session_path(), "the earlier talk").unwrap();
+            if asked {
+                ws.start_fresh_conversation().unwrap();
+                let feed = feed::load(&Workspace::open(&ws.root).unwrap());
+                assert!(
+                    feed.iter().any(|i| matches!(i, feed::FeedItem::Step { text, .. } if text == craft_anything_engine::workspace::FRESH_CONVERSATION_NOTE)),
+                    "the feed says the next turn starts fresh: {feed:?}"
+                );
+            }
+            let seen = Arc::new(craft_anything_platform::sync::Mutex::new(Vec::new()));
+            let mut adapters = crate::cli_agents::AgentAdapters::built_in();
+            adapters.register(Arc::new(HandingOverStandIn { seen: seen.clone() }));
+            let (ok, feed) = try_with(&b, &ws, RunOptions { adapters, message: Some("Add a score".into()), ..Default::default() });
+            assert!(ok, "asked={asked}: {feed:?}");
+            let told = std::fs::read_to_string(&b.prompts).unwrap();
+            let first = told.split("===").next().unwrap();
+            let seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let saved = Workspace::open(&ws.root).unwrap().manifest;
+            assert!(!saved.fresh_conversation, "asked={asked}: the request is cleared after its turn");
+            if asked {
+                assert_eq!(seen.first(), Some(&None), "no resume id for the new conversation: {seen:?}");
+                assert!(first.contains("Their request") && first.contains("Add a score"), "the brief, with the request: {first}");
+                assert!(first.contains("the person asked for this new one"), "{first}");
+                assert!(first.contains("KEPT HANDOFF: the earlier talk"), "the handoff: {first}");
+                assert!(!first.contains("isn't on this computer"), "{first}");
+                assert!(feed.iter().any(|i| matches!(i, feed::FeedItem::Step { text, .. } if text.starts_with("Starting a new conversation"))), "{feed:?}");
+                assert_eq!(saved.agent_session, None, "the old session isn't continued later");
+            } else {
+                assert!(seen.iter().all(|r| r.as_deref() == Some("session-1")), "the default resumes: {seen:?}");
+                assert!(!first.contains("KEPT HANDOFF") && !first.contains("Their request"), "a follow-up, not the brief: {first}");
+                assert_eq!(saved.agent_session.as_deref(), Some("session-1"));
+            }
+        }
+    }
+
+    /// #2436 review: a new conversation asked for in either mode forgets the saved session,
+    /// whichever mode it was saved in (a Deep-only project included), when the agent reports none
+    /// of its own; the next build in that mode doesn't resume the old one.
+    #[test]
+    fn a_new_builder_conversation_forgets_the_saved_session_in_either_mode() {
+        for (saved, deep) in [(Some(true), true), (None, true), (Some(false), false), (Some(true), false), (Some(false), true)] {
+            let b = bench();
+            let mut ws = worked_on(&b);
+            ws.manifest.agent_session_by = Some("stand-in".into());
+            ws.manifest.agent_session_deep = saved;
+            ws.manifest.capture_deep = Some(deep);
+            ws.save().unwrap();
+            b.hub.engine.session().settings.deep_mode = deep;
+            ws.start_fresh_conversation().unwrap();
+            let seen = Arc::new(craft_anything_platform::sync::Mutex::new(Vec::new()));
+            let mut adapters = crate::cli_agents::AgentAdapters::built_in();
+            adapters.register(Arc::new(ResumingStandIn { seen: seen.clone() }));
+            let (ok, feed) = try_with(&b, &ws, RunOptions { adapters: adapters.clone(), message: Some("Add a score".into()), ..Default::default() });
+            assert!(ok, "saved={saved:?}, deep={deep}: {feed:?}");
+            let m = Workspace::open(&ws.root).unwrap().manifest;
+            assert!(!m.fresh_conversation, "saved={saved:?}, deep={deep}: the request is cleared");
+            assert_eq!((m.agent_session.as_deref(), m.agent_session_deep), (None, None), "saved={saved:?}, deep={deep}: the old session is forgotten");
+            seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            let (ok, feed) = try_with(&b, &ws, RunOptions { adapters, message: Some("Add sound".into()), ..Default::default() });
+            assert!(ok, "saved={saved:?}, deep={deep}: {feed:?}");
+            let seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            assert!(!seen.is_empty() && seen.iter().all(Option::is_none), "saved={saved:?}, deep={deep}: the next build resumed {seen:?}");
+        }
+    }
+
     /// R2.9: a session saved in one mode is never continued in the other — a Clean room build
     /// must not carry what a Deep one read — and one saved before the mode was kept counts as
     /// Deep, so only Deep continues it.

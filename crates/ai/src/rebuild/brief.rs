@@ -432,6 +432,23 @@ pub(super) fn resumed_elsewhere(brief: &str, last_reply: &str, handoff: Option<&
     s
 }
 
+/// For a builder starting a new conversation because the person asked for one (#2436): the whole
+/// brief, then where the work stands, and the earlier conversation as the project kept it
+/// (`handoff`), else its last summary. The earlier one could have been continued, so this says
+/// why it wasn't: a long conversation is sent again on every turn.
+pub(super) fn started_fresh(brief: &str, last_reply: &str, handoff: Option<&str>) -> String {
+    let mut s = format!(
+        "{brief}\n\nThis project is already under way: an earlier conversation built it, and the person asked for this new one so each turn doesn't carry the whole earlier conversation. Everything made so far is in app/. Before changing anything, read any notes the earlier conversation left in the project (a handoff, a progress or notes file), look through app/ and the open questions (core_unknowns_show) to see what's done, then carry on from there instead of starting again."
+    );
+    if let Some(h) = handoff.map(str::trim).filter(|h| !h.is_empty()) {
+        s.push_str(&format!("\n\nThe earlier conversation, as the project kept it (oldest first; when it was long, the newest part is kept and long messages are cut short):\n\n{h}"));
+    } else if !last_reply.trim().is_empty() {
+        let last: String = last_reply.trim().chars().take(2000).collect();
+        s.push_str(&format!("\n\nWhat the earlier conversation last told the person:\n\"{last}\""));
+    }
+    s
+}
+
 /// How many of the latest "Just ask" questions the builder is told, and how much of each: enough
 /// to follow the conversation. Some agents take the prompt on their command line, which Windows
 /// limits to 32,767 UTF-16 units (an emoji is two), so all of it has to stay well under that.
