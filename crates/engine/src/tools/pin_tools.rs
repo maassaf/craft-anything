@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "pin_tools/site_address_tests.rs"]
+mod site_address_tests;
+
 pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
@@ -41,10 +45,10 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "project_pin_open",
             title: "Open a pinned build",
-            summary: "Start a pinned build in its own window; a pinned website is served from its copy on a loopback port of its own, and its address returned (`url`; `another` doesn't apply). The website is served for this session; with `wait`, the call itself serves it until it's cancelled (Ctrl+C in the CLI, whose session ends with the command). If it's already running, brings its window to the front (macOS; `brought_to_front` says whether that was asked of the system) and says so instead of starting a second copy, unless `another` is true (copies of one pin share the files they save beside themselves). A start that quits within two seconds is reported with its exit code and last output. It runs the code the builder wrote, so it needs the person's consent.",
+            summary: "Start a pinned build in its own window; a pinned website is served from its copy at its saved loopback address, returned as `url` (`another` doesn't apply). The address stays the same after stopping or restarting Craft Anything, so the browser keeps the site's storage; if that port is occupied, opening fails instead of changing it. The website is served for this session; with `wait`, the call itself serves it until it's cancelled (Ctrl+C in the CLI, whose session ends with the command). If it's already running, brings its window to the front (macOS; `brought_to_front` says whether that was asked of the system) and says so instead of starting a second copy, unless `another` is true (copies of one pin share the files they save beside themselves). A start that quits within two seconds is reported with its exit code and last output. It runs the code the builder wrote, so it needs the person's consent.",
             beginner: "Opens a version you kept.",
             toolset: Toolset::Projects,
-            effects: Effects::LAUNCHES_PROCESS.union(Effects::EXECUTES_FOREIGN_CODE).union(Effects::CHANGES_UI_STATE),
+            effects: Effects::LAUNCHES_PROCESS.union(Effects::EXECUTES_FOREIGN_CODE).union(Effects::CHANGES_UI_STATE).union(Effects::WRITES_FILESYSTEM),
             requires: Requires::Nothing,
             input_schema: schema_of::<OpenParams>,
             run: project_pin_open,
@@ -304,7 +308,7 @@ fn project_pin_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
     let pin = pins::get(&ws, p.pin)?;
     if pin.site {
         let (sites, dir) = (sites(ctx), pin.app_dir(&ws));
-        let (url, already_running) = sites.open(&dir)?;
+        let (url, already_running) = sites.open(&ws, &pin, &ctx.session.config_dir())?;
         if p.wait {
             ctx.report(None, format!("Serving {url} (stop to end)"));
             while !ctx.cancel.is_cancelled() {
@@ -512,7 +516,7 @@ mod tests {
     }
 
     /// What a loopback server sends for `/` at `url`.
-    fn fetch(url: &str) -> String {
+    pub(super) fn fetch(url: &str) -> String {
         use std::io::{Read, Write};
         let address = url.trim_start_matches("http://").trim_end_matches('/');
         let mut stream = std::net::TcpStream::connect(address).unwrap();

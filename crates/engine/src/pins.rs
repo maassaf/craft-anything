@@ -30,7 +30,6 @@ use crate::outputs::CargoEnv;
 use crate::versioned;
 use crate::workspace::{self, Workspace};
 use craft_anything_evidence::{ErrorCode, ToolError};
-use craft_anything_platform::serve::StaticServer;
 use craft_anything_platform::sync::Mutex;
 use craft_anything_platform::{Ended, Launch, Launched};
 use schemars::JsonSchema;
@@ -41,6 +40,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 use std::time::Duration;
+
+mod site_address;
 
 /// The folder in a project that holds its pins.
 pub const PINNED: &str = "pinned";
@@ -791,6 +792,8 @@ pub fn rename(ws: &Workspace, id: u32, name: &str) -> Result<Pin, ToolError> {
 pub fn delete(ws: &Workspace, id: u32) -> Result<(), ToolError> {
     let pin = get(ws, id)?;
     let dir = pin.dir(ws);
+    // The session's Sites map cannot see another session serving this pin.
+    let _lease = pin.site.then(|| site_address::lease(&dir)).transpose()?;
     // pin.json first: a delete that stops part-way leaves no half-pin in the list.
     let file = dir.join(PIN_FILE);
     std::fs::remove_file(&file).map_err(|e| ToolError::io(file.display(), e))?;
@@ -894,26 +897,27 @@ impl Runs {
     }
 }
 
-/// Pinned websites served in this session, by the folder they're served from: each on a loopback
-/// port of its own, until it's stopped or the session ends.
+/// Pinned websites served in this session. Each keeps its saved loopback address between opens;
+/// stopping releases its listener while retaining ownership of the address.
 #[derive(Default)]
-pub struct Sites(Mutex<HashMap<String, StaticServer>>);
+pub struct Sites(Mutex<HashMap<String, site_address::Served>>);
 
 impl Sites {
     /// The address `dir` is served at, if it is.
     pub fn url(&self, dir: &Path) -> Option<String> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&key(dir)).map(StaticServer::url)
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&key(dir)).map(|served| served.server.url())
     }
 
-    /// Serve `dir` unless it's served already; its address, and whether it already was.
-    pub fn open(&self, dir: &Path) -> Result<(String, bool), ToolError> {
+    /// Serve a pin unless it's served already; its saved address, and whether it already was.
+    pub fn open(&self, ws: &Workspace, pin: &Pin, config: &Path) -> Result<(String, bool), ToolError> {
+        let dir = pin.app_dir(ws);
         let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = map.get(&key(dir)) {
-            return Ok((server.url(), true));
+        if let Some(served) = map.get(&key(&dir)) {
+            return Ok((served.server.url(), true));
         }
-        let server = craft_anything_platform::serve::serve_dir(dir).map_err(|e| ToolError::io(dir.display(), e))?;
-        let url = server.url();
-        map.insert(key(dir), server);
+        let served = site_address::open(&pin.dir(ws), &dir, config)?;
+        let url = served.server.url();
+        map.insert(key(&dir), served);
         Ok((url, false))
     }
 

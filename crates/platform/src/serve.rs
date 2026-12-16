@@ -54,9 +54,74 @@ impl Drop for PreviewConnection {
 /// Serve `root` on `127.0.0.1` at a free port.
 pub fn serve_dir(root: &Path) -> std::io::Result<StaticServer> {
     let root = std::fs::canonicalize(root)?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+    serve_listener(&root, TcpListener::bind("127.0.0.1:0")?)
+}
+
+/// Bind a loopback port; zero asks the OS for a free one. On Unix, closed connections do not
+/// keep a website from reopening at its saved address. A live listener is never shared.
+pub fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
+    #[cfg(unix)]
+    {
+        use nix::sys::socket::{self, AddressFamily, Backlog, SockFlag, SockType, SockaddrIn, sockopt};
+        use std::net::{Ipv4Addr, SocketAddrV4};
+        use std::os::fd::AsRawFd as _;
+
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "solaris",
+            target_os = "illumos"
+        ))]
+        let flags = SockFlag::SOCK_CLOEXEC;
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "solaris",
+            target_os = "illumos"
+        )))]
+        let flags = SockFlag::empty();
+        let fd = socket::socket(AddressFamily::Inet, SockType::Stream, flags, None)?;
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "solaris",
+            target_os = "illumos"
+        )))]
+        nix::fcntl::fcntl(&fd, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC))?;
+        socket::setsockopt(&fd, sockopt::ReuseAddr, &true)?;
+        socket::bind(fd.as_raw_fd(), &SockaddrIn::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)))?;
+        socket::listen(&fd, Backlog::new(128)?)?;
+        Ok(TcpListener::from(fd))
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows' SO_REUSEADDR can take over a live listener, so keep its normal bind rules.
+        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+    }
+}
+
+/// Serve `root` through an already bound loopback listener, so its owner can save the address
+/// before any requests are handled. Dropping the server closes the listener.
+pub fn serve_listener(root: &Path, listener: TcpListener) -> std::io::Result<StaticServer> {
+    let root = std::fs::canonicalize(root)?;
+    let address = listener.local_addr()?;
+    if address.ip() != std::net::Ipv4Addr::LOCALHOST {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A static server must listen on 127.0.0.1."));
+    }
     listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
+    let port = address.port();
     let stop = Arc::new(AtomicBool::new(false));
     let (r, s) = (root.clone(), stop.clone());
     let active = Arc::new(AtomicUsize::new(0));

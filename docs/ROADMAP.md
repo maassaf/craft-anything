@@ -2973,8 +2973,11 @@ to the project next.
       free loopback port of its own until it's closed; a served pin isn't removed
       (`a_pinned_website_is_served_from_its_copy_on_a_port_of_its_own`)
       — in PR #2239
-- [ ] A pinned website keeps one address: each open takes a free port, so what the browser keeps
-      for a site (its storage, a sign-in) doesn't carry over to the next time it's opened
+- [x] A pinned website keeps one saved address across stops and app restarts, so the browser
+      keeps its storage. An occupied address fails instead of changing origin; stopped and deleted
+      pins' addresses are not assigned to another pin. Concurrent sessions share a serving lease
+      (`a_pinned_website_keeps_its_address_after_stop_rename_and_a_new_session`,
+      `concurrent_sessions_do_not_publish_two_addresses_for_one_pin`) — #2736
 - [ ] A pin started before the app restarted shows as running (keep its process id and start
       time in the pin, and check both), and can be stopped
 - [x] Cap a run's log (`last-run.log`, `play.log`): it grows as long as the program prints. The

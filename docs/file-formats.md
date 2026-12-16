@@ -19,6 +19,8 @@ is `crates/engine/src/versioned.rs`.
 | `<project>/inbox/spending-holds.json` | `ai::rebuild::ledger` (written only under the OS lock on `<project>/inbox/spending.lock`, by builds' own agent loops) | `LEDGER_VERSION` = 1 (`{version, holds}`; each hold has `id`, `owner` (the build run), `pid`, `at_ms`, `usd`, `settled` and `unknown`) | — (an absent file holds nothing) | unreadable, malformed and newer ledgers are left as they are, and a build with a spending limit stops and asks before its next request |
 | `<project>/questions.json` | `engine::questions` (`AskedQuestion`, written by `rebuild_question_ask`) | `QUESTIONS_VERSION` = 1 (`{version, items}`) | read as before | read as far as its fields are known |
 | `<project>/pinned/<n>/pin.json` | `engine::pins` (`Pin`) | `PIN_VERSION` = 3 (`version`; missing = 1, any other value that is not a whole number is refused; 2 records the selected program for a copied direct launch; 3 marks a website's pin, `site`) | brought forward | read as far as its fields are known, never written over (renaming is refused) |
+| `<project>/pinned/<n>/site-address.json` | `engine::pins::site_address` | 1 (`version`, `port`, `owner`, all required) | an absent file takes and saves an address on first open, including for existing website pins | opening is refused; the file and address are left unchanged |
+| `<config>/pin-sites/ports.json` | `engine::pins::site_address` | 1 (`version`, `owners`, all required; port to owner identity) | an absent file starts the configuration's address history | opening is refused; the history is left unchanged |
 | `<folder>/standin.json` | `engine::tools::standin_tools` (`analysis::standin::StandIn`; written only by `web_standin_build`) | `STANDIN_VERSION` = 2 (`version`, required; 2 adds each sample's place in the recording, `order`, and `write` for an answer to a write; a version-1 file has neither: its answers replay in turn, and a write gets each one once) | brought forward | refused, with "update Craft Anything", and never written over |
 | `<folder>/craft-pseudocode-export.json` | `engine::tools::program_facts_tools` (`ExportState`; written by `native_source_folder_write`) | `EXPORT_STATE_VERSION` = 2 (`version`, required; 2 records the source of each function) | version 1 records migrate as built-in code, preserving completed files | refused and never written over |
 | `<project>/feed.json` | `engine::feed` (written by the run and answer clients) | `FEED_VERSION` = 6 (`{version, items}`; a bare list = 0; 4 adds `PlanDismissed`; 5 stops open steps at a run's end; 6 adds optional `Ask.submission` delivery identity) | older answers retain their legacy meaning with no submission identity; saved as current | never written over; the conversation is rebuilt from the project for display |
@@ -30,6 +32,29 @@ versions wrote.
 
 Other JSON in a project (`assets.json`, `inbox/` except `build-progress.json`, `queued-request.json`, `spending-holds.json` and `*.delivery.json`, `checks/`,
 evidence records) has no version yet; add one the first time its shape changes.
+
+## Pinned website addresses
+
+A website pin saves its first loopback port separately from `pin.json`, so renaming it keeps its
+address. Opening it again binds exactly that port. An occupied port is reported as unavailable;
+the pin never silently changes origin. A stopped pin releases its listener. On Unix, finished
+HTTP connections do not prevent an immediate reopen; other platforms keep their normal socket
+binding rules and may need to wait for connections to close.
+
+The configuration's port history prevents another pin from inheriting an older pin's browser
+storage, including after that pin is deleted. It retains a small owner identity for each allocated
+port, not a socket or the pin's files. Exhaustion is an error, not permission to reuse an origin.
+Each saved record must be a regular file of at most 8 MiB, with a supported whole-number version,
+nonzero ports and 64-digit hexadecimal owner identities. Unreadable, malformed, linked or newer
+records are left unchanged and opening fails.
+
+An OS file lock at `pinned/.site-locks/<n>.lock` covers a website pin's serving lifetime and deletion;
+the listener closes before the lock is released. A separate `<config>/pin-sites/ports.lock`
+serializes address allocation. These lock files remain in place so concurrent sessions share one
+lock identity. The registry and pin record are atomically replaced before requests are served.
+A failed pin-record save rolls back its unused allocation when possible. A process interrupted
+between the two writes, or a failed rollback, can leave a conservative unused reservation; it does
+not hand that origin to another pin. This is not a transaction across both files.
 
 The queued request keeps the person's words, attachment paths and original request time, not a
 builder choice, mode, run budget or queue position. The next manual start restores it when no

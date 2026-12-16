@@ -47,7 +47,7 @@ objc2-core-graphics = "0.3"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["signal", "process"] }
+nix = { version = "0.31", default-features = false, features = ["signal", "process", "net", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
 # The creation-flags type process-wrap takes (already in the tree through it), and the handle
