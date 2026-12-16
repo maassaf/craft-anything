@@ -137,6 +137,25 @@ pub(crate) fn host_of(url: &str) -> String {
 /// `status`, which is not an HTTP status.
 pub(crate) const HTTP_STATUS_KEY: &str = "http_status";
 
+/// `text` as a log line may hold it: every address in it is shown without its `user:password@`,
+/// query and fragment, and what looks like a credential is hidden. An error often repeats the
+/// address that was asked.
+pub(crate) fn loggable(text: &str) -> String {
+    let shown: Vec<String> = text
+        .split_inclusive(char::is_whitespace)
+        .map(|word| match word.find("://") {
+            Some(at) => {
+                let start = word[..at].rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))).map_or(0, |i| i + 1);
+                let body = &word[start..];
+                let end = body.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`')).unwrap_or(body.len());
+                format!("{}{}{}", &word[..start], crate::detect::shown_address(&body[..end]), &body[end..])
+            }
+            None => word.to_string(),
+        })
+        .collect();
+    crate::raw::scrub(&shown.concat())
+}
+
 /// Turn a non-2xx response into a plain error. Keys are never echoed.
 pub fn status_error(what: &str, status: u16, body: &str) -> ToolError {
     // Gemini's OpenAI-compatible endpoint wraps its error in a one-item array.
@@ -1001,7 +1020,7 @@ mod tests {
 
         // Production agent must still strictly reject an untrusted self-signed certificate.
         let untrusted = quick_agent(Duration::from_secs(5));
-        let err = get_json(&untrusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5)).unwrap_err();
+        let err = get_json(&untrusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5), None).unwrap_err();
         assert_eq!(err.code, ErrorCode::EngineMissing, "{err:?}");
 
         // A client configured with the self-signed root CA succeeds against the same server.
@@ -1010,7 +1029,7 @@ mod tests {
             .build();
         let trusted =
             ureq::Agent::config_builder().http_status_as_error(false).tls_config(trusted_tls).timeout_connect(Some(Duration::from_secs(5))).build().new_agent();
-        let ok = get_json(&trusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5)).unwrap();
+        let ok = get_json(&trusted, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5), None).unwrap();
         assert_eq!(ok["data"][0]["id"], "local-model");
         server.join().unwrap();
     }
@@ -1023,7 +1042,7 @@ mod tests {
 
         if let Ok(url) = std::env::var("CRAFT_ANYTHING_TEST_TLS_URL") {
             let agent = quick_agent(Duration::from_secs(5));
-            let ok = get_json(&agent, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5)).unwrap();
+            let ok = get_json(&agent, "Local Gateway", &url, &[], Instant::now() + Duration::from_secs(5), None).unwrap();
             assert_eq!(ok["data"][0]["id"], "local-model");
             return;
         }

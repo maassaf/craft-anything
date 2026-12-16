@@ -169,8 +169,11 @@ pub fn ask(
     if answered.is_err() && from == AnsweredFrom::BuildersSession && conv.session_lost() {
         // Forgotten, so later questions don't ask for it again. Not saving it isn't worth failing
         // the question over: the next build finds it missing too, forgets it and says so.
-        if let Some(lost) = ws.manifest.agent_session.as_deref() {
-            let _ = forget_lost_session(&ws.root, lost);
+        if let Some(lost) = ws.manifest.agent_session.as_deref()
+            && let Err(e) = forget_lost_session(&ws.root, lost)
+        {
+            // Only the error's code: its message can name the project's folder.
+            log::warn!("Forgetting the lost builder session failed: {:?}", e.code);
         }
         from = AnsweredFrom::TheFiles;
         builder_before = None;
@@ -207,7 +210,10 @@ fn bring_back_session(ws: &Workspace, entry: &crate::BackendEntry, id: &str) {
     }
     if let Some(saved) = super::kept_session_bytes(ws) {
         let adapter = crate::cli_agents::AgentAdapters::default().for_backend(&entry.config.model, &entry.options);
-        let _ = adapter.restore_session(id, &saved, &ws.root);
+        if let Err(e) = adapter.restore_session(id, &saved, &ws.root) {
+            // Only the error's code: its message can name the project's folder.
+            log::warn!("Bringing back the builder session failed: {:?}", e.code);
+        }
     }
 }
 
@@ -302,7 +308,13 @@ pub fn recent_files(app: &Path) -> Vec<(PathBuf, String)> {
             if found.len() >= SCAN_FILES {
                 break;
             }
-            let Ok(kind) = e.file_type() else { continue };
+            let kind = match e.file_type() {
+                Ok(kind) => kind,
+                Err(err) => {
+                    log::debug!("Reading the type of an app file failed: {:?}", err.kind());
+                    continue;
+                }
+            };
             let name = e.file_name();
             if kind.is_dir() {
                 if depth < SCAN_DEPTH && !name.to_str().is_some_and(|n| SKIPPED.contains(&n)) {

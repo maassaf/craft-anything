@@ -126,7 +126,13 @@ fn hosts_from_file(path: &Path, base: &Path, depth: u32, parse: fn(&str) -> Vec<
         return Vec::new();
     }
     let text = match std::fs::metadata(path) {
-        Ok(m) if m.len() <= 1024 * 1024 => std::fs::read_to_string(path).unwrap_or_default(),
+        Ok(m) if m.len() <= 1024 * 1024 => match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                log::warn!("Reading an SSH config file failed: {:?}", e.kind());
+                String::new()
+            }
+        },
         _ => return Vec::new(),
     };
     let mut out = parse(&text);
@@ -140,7 +146,10 @@ fn hosts_from_file(path: &Path, base: &Path, depth: u32, parse: fn(&str) -> Vec<
         };
         // Simple support for a trailing `*` in the file name (e.g. `config.d/*`).
         let files: Vec<PathBuf> = if p.file_name().is_some_and(|n| n.to_string_lossy().contains('*')) {
-            p.parent().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| e.path()).filter(|f| f.is_file()).collect()).unwrap_or_default()
+            p.parent()
+                .and_then(|d| crate::fsio::present(std::fs::read_dir(d), "Listing an SSH config folder"))
+                .map(|rd| rd.flatten().map(|e| e.path()).filter(|f| f.is_file()).collect())
+                .unwrap_or_default()
         } else {
             vec![p]
         };

@@ -426,7 +426,7 @@ pub struct Detection {
 /// `base` as a left-out server is shown: for a valid address, without the `user:password@`, the query
 /// and the fragment that one in a person's OpenCode settings can hold. The app shows it, and can have
 /// it read aloud.
-fn shown_address(base: &str) -> String {
+pub(crate) fn shown_address(base: &str) -> String {
     let Some((scheme, rest)) = base.split_once("://") else { return base.to_string() };
     let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);

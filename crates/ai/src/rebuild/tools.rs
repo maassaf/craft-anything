@@ -374,7 +374,13 @@ fn project_builder_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, T
     }
     // With no AI able to build, the choice is still read (and `default` still clears it): the
     // answer says so with `builds: null` instead of failing after the project changed.
-    let builds = builder_backend(&cfg, project_builder(&cfg, &ws)).ok().map(|b| b.config.name);
+    let builds = match builder_backend(&cfg, project_builder(&cfg, &ws)) {
+        Ok(b) => Some(b.config.name),
+        Err(e) => {
+            log::debug!("no AI is able to build: {:?}", e.code);
+            None
+        }
+    };
     Ok(ToolOutput::Value(json!({
         "project": ws.root,
         "builder": ws.manifest.builder,
@@ -593,7 +599,7 @@ fn rebuild_check(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
     let mark = self_check::taken_mark(&ws.root, &id);
     let taken = mark.as_ref().is_some_and(|m| m.is_file());
     if let Some(mark) = &mark {
-        let _ = std::fs::remove_file(mark);
+        crate::fsio::present(std::fs::remove_file(mark), "Removing a check mark file");
     }
     match answer {
         Some(a) => Ok(ToolOutput::Value(json!({"project": ws.root.display().to_string(), "report": a.text.unwrap_or_default()}))),

@@ -78,7 +78,12 @@ struct Table {
 /// stack gets the generic instruction instead of the app failing; a test keeps it parsing.
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| parse(include_str!("stacks.toml")).unwrap_or_default())
+    TABLE.get_or_init(|| {
+        parse(include_str!("stacks.toml")).unwrap_or_else(|e| {
+            log::error!("The built-in stack table does not parse: {:?}", e.span());
+            Table::default()
+        })
+    })
 }
 
 pub fn catalogue() -> &'static [Stack] {
@@ -225,7 +230,7 @@ pub type LanguageFiles = Vec<(&'static str, Option<Vec<(std::path::PathBuf, u64,
 
 pub fn language_files(app: &std::path::Path) -> LanguageFiles {
     let stat = |p: std::path::PathBuf| {
-        let meta = std::fs::metadata(&p).ok();
+        let meta = crate::fsio::present(std::fs::metadata(&p), "Reading the size of a project file");
         let (len, time) = (meta.as_ref().map_or(0, std::fs::Metadata::len), meta.and_then(|m| m.modified().ok()));
         (p, len, time)
     };

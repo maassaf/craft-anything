@@ -60,7 +60,7 @@ pub(super) fn locate(path: &Path, game: bool) -> (PathBuf, Option<PathBuf>) {
 /// The program a launcher script starts: the first word in it that names an existing file.
 pub(super) fn script_program(script: &Path) -> Option<PathBuf> {
     let dir = script.parent()?;
-    let text = std::fs::read(script).ok()?;
+    let text = crate::fsio::present(std::fs::read(script), "Reading a script file")?;
     let text = String::from_utf8_lossy(&text[..text.len().min(64 * 1024)]);
     text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'')
         .map(|w| w.trim_start_matches("%~dp0").trim_start_matches("$(dirname \"$0\")/").trim_start_matches("./"))
