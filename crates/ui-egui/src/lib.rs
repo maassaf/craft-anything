@@ -11,6 +11,7 @@ pub mod activity_box;
 pub mod approvals;
 pub mod builders;
 pub mod chat;
+mod contributors;
 pub mod demo;
 pub mod detect_tabs;
 pub mod engine_ui;

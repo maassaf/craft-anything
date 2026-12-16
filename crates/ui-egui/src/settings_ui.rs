@@ -295,6 +295,7 @@ fn about(ui: &mut Ui) {
             ui.ctx().copy_text(version.clone());
         }
     });
+    ui.collapsing(tr("Contributors"), |ui| crate::contributors::show(ui, &tr("Contributor credits unavailable")));
 }
 
 fn general(app: &mut CraftApp, ui: &mut Ui) {
