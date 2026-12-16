@@ -1463,6 +1463,9 @@ In this project, {kind}: {choice}.	En este proyecto, {kind}: {choice}.
 Couldn't change the approvals:	No se pudieron cambiar las aprobaciones:
 What the builder may do without asking you, in this project.	Lo que el constructor puede hacer sin preguntarte, en este proyecto.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	Predeterminado sigue al modo automático: activado, lo que se puede deshacer se hace y el resto se rechaza; desactivado, el constructor pregunta.
+Not listed? Add an agent by its program	¿No aparece? Añade un agente eligiendo su programa
+Pick an agent	Elige un agente
+Choose program…	Elegir programa…
 Connecting to {name}… {seconds} s	Conectando con {name}… {seconds} s
 Stopped adding {name}.	Se dejó de añadir {name}.
 It isn't there any more, so {program} runs in its place.	Ya no está ahí, así que se usa {program} en su lugar.

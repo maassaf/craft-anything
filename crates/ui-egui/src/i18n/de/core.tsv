@@ -1465,6 +1465,9 @@ In this project, {kind}: {choice}.	In diesem Projekt {kind}: {choice}.
 Couldn't change the approvals:	Die Freigaben konnten nicht geändert werden:
 What the builder may do without asking you, in this project.	Was der Builder in diesem Projekt tun darf, ohne dich zu fragen.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	Standard folgt dem Automatikmodus: Ist er an, geschieht, was sich rückgängig machen lässt, und der Rest wird abgelehnt; ist er aus, fragt der Builder.
+Not listed? Add an agent by its program	Nicht aufgeführt? Agent über sein Programm hinzufügen
+Pick an agent	Agent auswählen
+Choose program…	Programm auswählen…
 Connecting to {name}… {seconds} s	Verbinde mit {name}… {seconds} s
 Stopped adding {name}.	Hinzufügen von {name} abgebrochen.
 It isn't there any more, so {program} runs in its place.	Es ist nicht mehr dort, daher läuft stattdessen {program}.

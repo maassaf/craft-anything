@@ -1001,3 +1001,6 @@ Stop Ghidra's analysis	Ghidra の解析を停止
 
 # Saved-builder notice: English until native-speaker review.
 The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.	The AI chosen for this project ({saved}) is turned off or no longer set up. {used} builds instead.
+Not listed? Add an agent by its program	Not listed? Add an agent by its program
+Pick an agent	Pick an agent
+Choose program…	Choose program…

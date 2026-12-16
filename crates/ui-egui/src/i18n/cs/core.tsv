@@ -1465,6 +1465,9 @@ In this project, {kind}: {choice}.	V tomto projektu {kind}: {choice}.
 Couldn't change the approvals:	Schvalování nešlo změnit:
 What the builder may do without asking you, in this project.	Co smí sestavovací agent v tomto projektu dělat, aniž by se vás ptal.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	Výchozí se řídí automatickým režimem: když je zapnutý, co lze vrátit, proběhne, a zbytek se odmítne; když je vypnutý, sestavovací agent se ptá.
+Not listed? Add an agent by its program	Není v seznamu? Přidejte agenta výběrem jeho programu
+Pick an agent	Vyberte agenta
+Choose program…	Vybrat program…
 Connecting to {name}… {seconds} s	Připojování k {name}… {seconds} s
 Stopped adding {name}.	Přidávání {name} bylo zastaveno.
 It isn't there any more, so {program} runs in its place.	Už tam není, proto se místo něj spouští {program}.

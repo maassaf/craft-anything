@@ -1465,6 +1465,9 @@ In this project, {kind}: {choice}.	В этом проекте {kind}: {choice}.
 Couldn't change the approvals:	Не удалось изменить разрешения:
 What the builder may do without asking you, in this project.	Что конструктор может делать в этом проекте, не спрашивая вас.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	«По умолчанию» следует авторежиму: когда он включён, то, что можно отменить, выполняется, а остальное отклоняется; когда выключен, конструктор спрашивает.
+Not listed? Add an agent by its program	Нет в списке? Добавьте агента, выбрав его программу
+Pick an agent	Выберите агента
+Choose program…	Выбрать программу…
 Connecting to {name}… {seconds} s	Подключение к {name}… {seconds} с
 Stopped adding {name}.	Добавление {name} остановлено.
 It isn't there any more, so {program} runs in its place.	Его там больше нет, поэтому вместо него запускается {program}.

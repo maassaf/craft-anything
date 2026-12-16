@@ -1463,6 +1463,9 @@ In this project, {kind}: {choice}.	ამ პროექტში {kind}: {choi
 Couldn't change the approvals:	ნებართვების შეცვლა ვერ მოხერხდა:
 What the builder may do without asking you, in this project.	რისი გაკეთება შეუძლია ამწყობს ამ პროექტში თქვენი კითხვის გარეშე.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	ნაგულისხმევი ავტორეჟიმს მიჰყვება: როცა ჩართულია, რისი გაუქმებაც შეიძლება, სრულდება, დანარჩენი კი უარყოფილია; როცა გამორთულია, ამწყობი გეკითხებათ.
+Not listed? Add an agent by its program	სიაში არ არის? დაამატეთ აგენტი მისი პროგრამის არჩევით
+Pick an agent	აირჩიეთ აგენტი
+Choose program…	პროგრამის არჩევა…
 Connecting to {name}… {seconds} s	{name}-თან დაკავშირება… {seconds} წმ
 Stopped adding {name}.	{name}-ის დამატება შეჩერდა.
 It isn't there any more, so {program} runs in its place.	ის აღარ არის იქ, ამიტომ მის ნაცვლად {program} ეშვება.

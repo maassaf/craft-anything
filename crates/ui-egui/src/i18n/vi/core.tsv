@@ -1463,6 +1463,9 @@ In this project, {kind}: {choice}.	Trong dự án này, {kind}: {choice}.
 Couldn't change the approvals:	Không thể thay đổi phê duyệt:
 What the builder may do without asking you, in this project.	Những gì trình xây dựng được làm mà không cần hỏi bạn, trong dự án này.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	Mặc định theo chế độ tự động: khi bật, việc có thể hoàn tác sẽ được làm và phần còn lại bị từ chối; khi tắt, trình xây dựng sẽ hỏi.
+Not listed? Add an agent by its program	Không có trong danh sách? Thêm tác nhân bằng chương trình của nó
+Pick an agent	Chọn tác nhân
+Choose program…	Chọn chương trình…
 Connecting to {name}… {seconds} s	Đang kết nối với {name}… {seconds} giây
 Stopped adding {name}.	Đã dừng thêm {name}.
 It isn't there any more, so {program} runs in its place.	Nó không còn ở đó nữa, nên {program} chạy thay thế.

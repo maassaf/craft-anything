@@ -1463,6 +1463,9 @@ In this project, {kind}: {choice}.	Bu projede {kind}: {choice}.
 Couldn't change the approvals:	Onaylar değiştirilemedi:
 What the builder may do without asking you, in this project.	Oluşturucunun bu projede size sormadan yapabilecekleri.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	Varsayılan, otomatik modu izler: açıkken geri alınabilenler yapılır, gerisi reddedilir; kapalıyken oluşturucu sorar.
+Not listed? Add an agent by its program	Listede yok mu? Programını seçerek bir ajan ekleyin
+Pick an agent	Bir ajan seçin
+Choose program…	Program seç…
 Connecting to {name}… {seconds} s	{name} sunucusuna bağlanılıyor… {seconds} sn
 Stopped adding {name}.	{name} eklenmesi durduruldu.
 It isn't there any more, so {program} runs in its place.	Artık orada değil, bu yüzden yerine {program} çalışıyor.
