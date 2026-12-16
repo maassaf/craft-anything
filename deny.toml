@@ -12,10 +12,11 @@ ignore = [
     # with public keys (formats::verify), and no fixed version exists. Revisit when rsa 0.10 lands.
     { id = "RUSTSEC-2023-0071", reason = "public-key signature verification only; no private-key operations" },
     # zbus_names / zvariant / zvariant_derive are unmaintained (not vulnerable). They come only from
-    # Linux-only dependencies: keyring's secret-service backend and accesskit's AT-SPI bridge.
-    { id = "RUSTSEC-2026-0370", reason = "unmaintained, Linux-only via keyring and accesskit; tracked in ROADMAP R5.2" },
-    { id = "RUSTSEC-2026-0371", reason = "unmaintained, Linux-only via keyring and accesskit; tracked in ROADMAP R5.2" },
-    { id = "RUSTSEC-2026-0372", reason = "unmaintained, Linux-only via keyring and accesskit; tracked in ROADMAP R5.2" },
+    # Linux-only dependencies: keyring's secret-service backend, accesskit's AT-SPI bridge and the
+    # platform crate's Wayland screenshot portal.
+    { id = "RUSTSEC-2026-0370", reason = "unmaintained, Linux-only via keyring, accesskit and the Wayland screenshot portal; tracked in ROADMAP R5.2" },
+    { id = "RUSTSEC-2026-0371", reason = "unmaintained, Linux-only via keyring, accesskit and the Wayland screenshot portal; tracked in ROADMAP R5.2" },
+    { id = "RUSTSEC-2026-0372", reason = "unmaintained, Linux-only via keyring, accesskit and the Wayland screenshot portal; tracked in ROADMAP R5.2" },
 ]
 
 [licenses]

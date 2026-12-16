@@ -1,9 +1,13 @@
 //! Pictures of a running program's window, for studying how an app or game looks while it runs
 //! (and comparing a rebuild with it). Uses the operating system's own capture through `xcap` on
-//! Windows and macOS, and the X display on Linux; elsewhere it says it isn't available yet.
+//! Windows and macOS, and on Linux the X display (X11 and XWayland windows) or, for a program
+//! that draws for Wayland itself, the desktop's screenshot portal; elsewhere it says it isn't
+//! available yet.
 
 use craft_anything_evidence::{ErrorCode, ToolError};
 
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -25,17 +29,20 @@ pub struct WindowShot {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Cut out of a picture of the whole screen (Wayland, where the desktop pictures only the
+    /// screen) rather than pictured by itself: whatever lies over the window's place would show.
+    pub from_screen: bool,
 }
 
 /// Whether this app may see other programs' windows. Without Screen Recording, macOS hides window
 /// names and the capture library skips those windows, so a program that opened one looks as if it
-/// hadn't. On Linux it needs an X display. Ask before starting a program: nothing can be pictured,
+/// hadn't. On Linux it needs an X display or, under Wayland, the screenshot portal. Ask before starting a program: nothing can be pictured,
 /// and starting it can have effects.
 pub fn check_can_see_windows() -> Result<(), ToolError> {
     #[cfg(target_os = "macos")]
     return permission_result(objc2_core_graphics::CGPreflightScreenCaptureAccess());
     #[cfg(target_os = "linux")]
-    return x11::connect().map(drop);
+    return x11::connect().map(drop).or_else(|e| if wayland::on_wayland() { wayland::check() } else { Err(e) });
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Ok(())
 }
@@ -125,6 +132,7 @@ pub fn capture_window(pid: u32, app_name: Option<&str>) -> Result<WindowShot, To
         width: img.width(),
         height: img.height(),
         rgba: img.into_raw(),
+        from_screen: false,
     })
 }
 
@@ -150,10 +158,14 @@ pub fn bring_to_front(pid: u32) -> bool {
     }
 }
 
-/// Linux: a window on the X display (an X11 session, or XWayland under Wayland).
+/// Linux: a window on the X display (an X11 session, or XWayland under Wayland); under Wayland a
+/// program not found there draws for Wayland itself, and the screenshot portal pictures it.
 #[cfg(target_os = "linux")]
 pub fn capture_window(pid: u32, app_name: Option<&str>) -> Result<WindowShot, ToolError> {
-    x11::capture(pid, app_name)
+    match x11::capture(pid, app_name) {
+        Err(e) if wayland::on_wayland() && matches!(e.code, ErrorCode::NotFound | ErrorCode::FeatureMissing) => wayland::capture(pid, app_name),
+        other => other,
+    }
 }
 
 /// The BSDs and others: not built in yet (ROADMAP R2.4).

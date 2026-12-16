@@ -1,6 +1,6 @@
 //! Linux: windows on the X display (an X11 session, or XWayland under Wayland), listed and pictured
-//! over the X protocol itself, so nothing native has to be built or loaded. Wayland lets a program
-//! picture another's window only through the desktop's screenshot portal, which isn't built in.
+//! over the X protocol itself, so nothing native has to be built or loaded. A program that draws for
+//! Wayland itself is pictured through the screenshot portal instead (`super::wayland`).
 
 use super::{Candidate, WindowShot, choose, no_window};
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -21,11 +21,8 @@ fn on_wayland() -> bool {
 pub(super) fn connect() -> Result<(RustConnection, usize), ToolError> {
     RustConnection::connect(None).map_err(|e| {
         if on_wayland() {
-            ToolError::new(
-                ErrorCode::FeatureMissing,
-                "This Wayland desktop has no X display (XWayland), and Wayland lets a program picture another's window only through the desktop's screenshot portal, which isn't built in yet.",
-            )
-            .with_remediation("Run it in an X11 session or with XWayland on, or add pictures of the original yourself (screenshots).")
+            ToolError::new(ErrorCode::FeatureMissing, "This Wayland desktop has no X display (XWayland).")
+                .with_remediation("Programs that draw for Wayland are pictured through the screenshot portal; for an X program, turn XWayland on.")
         } else {
             ToolError::new(ErrorCode::FeatureMissing, format!("There's no X display to picture windows on: {e}."))
                 .with_remediation("Run it from a desktop session (DISPLAY set), or add pictures of the original yourself (screenshots).")
@@ -103,11 +100,7 @@ pub(super) fn capture(pid: u32, app_name: Option<&str>) -> Result<WindowShot, To
     let candidates: Vec<Candidate> = windows.iter().map(|(_, c)| c.clone()).collect();
     let Some((id, chosen)) = choose(&candidates, pid, app_name).and_then(|i| windows.get(i)) else {
         let missing = no_window();
-        return Err(if on_wayland() {
-            missing.with_remediation("Give it longer to start (wait_secs). On Wayland only windows drawn through XWayland can be pictured; a program that draws for Wayland itself can't be yet.")
-        } else {
-            missing
-        });
+        return Err(if on_wayland() { missing.with_remediation("Give it longer to start (wait_secs).") } else { missing });
     };
     let at = conn.translate_coordinates(*id, screen.root, 0, 0).map_err(x_error)?.reply().map_err(|e| gone_or(e, x_error))?;
     let (x, y, width, height) = on_screen(at.dst_x, at.dst_y, chosen.width, chosen.height, screen.width_in_pixels, screen.height_in_pixels)
@@ -132,7 +125,7 @@ pub(super) fn capture(pid: u32, app_name: Option<&str>) -> Result<WindowShot, To
         .or_else(|| property(&conn, *id, AtomEnum::WM_NAME.into(), AtomEnum::ANY, 1024))
         .map(|p| String::from_utf8_lossy(&p.value).into_owned())
         .unwrap_or_default();
-    Ok(WindowShot { title, app: chosen.app.clone(), width: width.into(), height: height.into(), rgba })
+    Ok(WindowShot { title, app: chosen.app.clone(), width: width.into(), height: height.into(), rgba, from_screen: false })
 }
 
 #[cfg(test)]

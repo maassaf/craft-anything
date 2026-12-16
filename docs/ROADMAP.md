@@ -1979,7 +1979,17 @@ Owner: maintainers · Status: in progress
 - [ ] Window capture tried live on macOS and on a Linux X11 desktop and XWayland, and a game behind
       a launcher. An opt-in macOS probe (`a_started_programs_window_is_pictured`) exists; run with
       the screen locked, it found no window: say the screen is locked, as for Screen Recording
-- [ ] Picture a Wayland program's own window through the desktop's screenshot portal
+- [x] Picture a Wayland program's own window through the desktop's screenshot portal: a window the X
+      display doesn't have (or no X display at all) under Wayland is pictured through
+      `org.freedesktop.portal.Screenshot` (zbus, non-interactive), cut to the window where the
+      compositor says where it is (Hyprland's `hyprctl`, Sway's `swaymsg`, scaled monitors
+      included), which the result's `from_screen` and summary say; elsewhere it refuses before the
+      program starts rather than returning the whole screen.
+      The portal's file is removed once read. Verified live in a headless Sway with
+      xdg-desktop-portal-wlr: foot, a Wayland-native terminal, pictured cut to its window, and a
+      refusal with Sway's socket hidden — branch feature/r2.4-wayland-window-picture
+- [ ] Try the portal live on GNOME, KDE and Hyprland, including the permission question GNOME
+      asks the first time, and cut to the window on GNOME and KDE (their own window lists)
 - [ ] Short scripted input sessions (enigo) to record screens of the original
 - [x] A macOS app bundle picked as an app target (`TipCalc.app`) is studied as a plain folder: the
       study finds no program in it ("Couldn't find the program to decompile"), so Deep mode skips

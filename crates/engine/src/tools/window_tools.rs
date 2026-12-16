@@ -30,7 +30,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![ToolSpec {
         id: "native_window_capture",
         title: "Picture a program's window",
-        summary: "Start a program (an app or a game), wait for its window, take a picture of it and close the program (Windows, macOS, and Linux with an X display). Optionally save the PNG to `output`, and the UI tree of its windows (as runtime_ui_read reads it; Windows and macOS) to `ui_tree` as JSON. It runs the program, so it needs consent.",
+        summary: "Start a program (an app or a game), wait for its window, take a picture of it and close the program (Windows, macOS, and Linux: X11 and XWayland windows over the X display, Wayland ones through the desktop's screenshot portal, cut to the window from a picture of the screen on Hyprland and Sway, which the result says; elsewhere under Wayland it refuses before starting the program). Optionally save the PNG to `output`, and the UI tree of its windows (as runtime_ui_read reads it; Windows and macOS) to `ui_tree` as JSON. It runs the program, so it needs consent.",
         beginner: "Opens a program for a few seconds and takes a picture of its window.",
         toolset: Toolset::Runtime,
         effects: Effects::LAUNCHES_PROCESS.union(Effects::EXECUTES_FOREIGN_CODE).union(Effects::WRITES_FILESYSTEM).union(Effects::MUTATES_SESSION),
@@ -150,7 +150,7 @@ fn native_window_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         }
         crate::project::write_atomic(out, &png)?;
     }
-    let mut result = json!({"title": shot.title, "app": shot.app, "width": shot.width, "height": shot.height, "after_secs": started.elapsed().as_secs()});
+    let mut result = json!({"title": shot.title, "app": shot.app, "width": shot.width, "height": shot.height, "after_secs": started.elapsed().as_secs(), "from_screen": shot.from_screen});
     if let Some(o) = result.as_object_mut() {
         if let Some(out) = &p.output {
             o.insert("output".into(), json!(out.display().to_string()));
@@ -175,7 +175,17 @@ fn native_window_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         EvidenceBuilder::new("native_window_capture", Subject { kind: "program".into(), sha256: None, name: name.clone() }, super::artifact_tools::env(ctx))
             .params(json!({"program": p.program.display().to_string(), "args": p.args, "working_directory": dir, "wait_secs": wait.as_secs()}))
             .result(result)
-            .summary(format!("Pictured \"{}\" ({}×{}) after {} s.", shot.title, shot.width, shot.height, started.elapsed().as_secs()))
+            .summary(if shot.from_screen {
+                format!(
+                    "Pictured \"{}\" ({}×{}) after {} s, cut out of a picture of the screen (Wayland pictures only the whole screen; the rest was let go), so a window over its place would show.",
+                    shot.title,
+                    shot.width,
+                    shot.height,
+                    started.elapsed().as_secs()
+                )
+            } else {
+                format!("Pictured \"{}\" ({}×{}) after {} s.", shot.title, shot.width, shot.height, started.elapsed().as_secs())
+            })
             .confidence(Confidence::Observed)
             .coverage(Coverage::complete(1));
     if let Some(out) = &p.output {
