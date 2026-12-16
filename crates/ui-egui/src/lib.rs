@@ -716,6 +716,11 @@ pub struct CraftApp {
     /// Distinguish repeated error occurrences without changing the persisted toast representation.
     pub(crate) toast_error_revision: u64,
     settings_dirty: bool,
+    /// Last `Session::settings_rev` and session settings snapshot observed in `refresh_view`
+    /// (or pushed in `flush_settings`), so external reloads sync into `self.settings` without
+    /// overwriting direct demo/test edits when only `settings.ai` (or a no-op save) bumped the rev.
+    seen_settings_rev: u64,
+    seen_session_settings: Settings,
     /// When to write the settings to disk: a moment after the last change, so typing a path
     /// saves once, not once per letter.
     save_due: Option<Instant>,
@@ -781,10 +786,11 @@ impl CraftApp {
     pub fn new(engine: Arc<Engine>, hub: Arc<AiHub>) -> Self {
         // Wait for the engine if it's busy: defaults here would show Clean room and no AI, and the
         // next settings change would save them over the person's own.
-        let (settings, cargo_env) = {
+        let (settings, cargo_env, seen_settings_rev) = {
             let session = engine.session();
-            (session.settings.clone(), session.cargo())
+            (session.settings.clone(), session.cargo(), session.settings_rev())
         };
+        let seen_session_settings = settings.clone();
         i18n::set_language(&settings.language);
         let mut app = CraftApp {
             #[cfg(not(target_arch = "wasm32"))]
@@ -882,6 +888,8 @@ impl CraftApp {
             text_was_focused: false,
             toast_error_revision: 0,
             settings_dirty: false,
+            seen_settings_rev,
+            seen_session_settings,
             save_due: None,
             saving: None,
             creating: None,
@@ -1113,6 +1121,8 @@ impl CraftApp {
             // The `ai` table belongs to the ai crate (it edits it in the session); keep its copy.
             self.settings.ai = s.settings.ai.clone();
             s.settings = self.settings.clone();
+            self.seen_session_settings = s.settings.clone();
+            self.seen_settings_rev = s.settings_rev();
             drop(s);
             self.settings_dirty = false;
             self.view_dirty = true;
@@ -1132,9 +1142,10 @@ impl CraftApp {
         self.saving = Some(self.jobs.spawn("Save settings", false, move |_| {
             // Keep the guard through the write so a model-selection save cannot be overtaken
             // by an older settings snapshot. This runs on the worker, never the UI thread.
-            let session = engine.session();
+            let mut session = engine.session();
             session.label("Save settings");
             session.settings.save().map_err(|e| settings_ui::settings_not_saved(&e))?;
+            session.refresh_settings_stamp();
             Ok(Done::Nothing)
         }));
     }
@@ -1177,7 +1188,34 @@ impl CraftApp {
         if !self.view_dirty && !stale {
             return;
         }
-        let Some(s) = self.engine.try_session() else { return };
+        let Some(mut s) = self.engine.try_session() else { return };
+        if !self.settings_dirty && self.save_due.is_none() && self.saving.is_none() {
+            s.reload_settings_if_changed();
+            let rev = s.settings_rev();
+            if rev != self.seen_settings_rev {
+                self.seen_settings_rev = rev;
+                // Only replace non-AI settings when the session's non-AI settings actually changed
+                // since we last synced with it: an AI-only save (`AiHub::save_config`, role or
+                // backend changes) bumps `settings_rev` without changing non-AI settings and must
+                // not clobber direct demo/test edits in `self.settings`.
+                if non_ai_settings_eq(&s.settings, &self.seen_session_settings) {
+                    self.settings.ai.clone_from(&s.settings.ai);
+                    self.seen_session_settings.ai.clone_from(&s.settings.ai);
+                } else {
+                    if s.settings != self.settings {
+                        if s.settings.engines.ghidra != self.settings.engines.ghidra {
+                            self.ghidra.status = None;
+                        }
+                        if s.settings.language != self.settings.language {
+                            i18n::set_language(&s.settings.language);
+                        }
+                        self.settings = s.settings.clone();
+                        self.runs.set_limit(self.settings.build.parallel);
+                    }
+                    self.seen_session_settings = s.settings.clone();
+                }
+            }
+        }
         let targets = s
             .targets()
             .map(|t| TargetInfo {
@@ -2985,7 +3023,12 @@ impl eframe::App for CraftApp {
                 // AI changes belong to the session; keep the app's other pending edits.
                 self.settings.ai = session.settings.ai.clone();
                 session.settings = self.settings.clone();
-                session.settings.save().is_ok()
+                if session.settings.save().is_ok() {
+                    session.refresh_settings_stamp();
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             };
@@ -3001,6 +3044,13 @@ impl eframe::App for CraftApp {
             }
         }
     }
+}
+
+/// Compare every field of two `Settings` values except `ai` (which belongs to the `ai` crate).
+fn non_ai_settings_eq(a: &Settings, b: &Settings) -> bool {
+    let mut b_with_a_ai = b.clone();
+    b_with_a_ai.ai.clone_from(&a.ai);
+    a == &b_with_a_ai
 }
 
 /// Short display of a path for recents.

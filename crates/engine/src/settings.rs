@@ -506,6 +506,18 @@ fn settings_v2_to_v3(_: &mut toml::Table) -> Result<(), String> {
     Ok(())
 }
 
+/// `(modified time, byte length)` of a `config.toml` file, for detecting external changes cheaply.
+pub type SettingsStamp = (std::time::SystemTime, u64);
+
+/// Read `(modified time, byte length)` of `path`; `None` when missing, not a regular file, or unreadable.
+pub fn file_stamp(path: &Path) -> Option<SettingsStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// Read a `config.toml` of any version: older ones are brought forward step by step; a newer one is
 /// read as far as its keys are known and keeps its version, so [`Settings::save_to`] won't write it.
 pub fn read_settings(text: &str) -> Result<Settings, String> {

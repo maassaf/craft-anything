@@ -1133,6 +1133,7 @@ impl Worker {
             }
         }
         self.attach(ws)?;
+        self.engine.reload_settings_if_changed();
         let run_deep = !self.engine.session().clean_room();
         std::fs::create_dir_all(ws.app_dir()).map_err(|e| ToolError::io(ws.app_dir().display(), e))?;
         let no_kind = || {
@@ -1288,6 +1289,7 @@ impl Worker {
         // The builder finished and only the check didn't: the build is there to check.
         let mut only_check = carrying_on && !first && opts.message.is_none() && ws.manifest.awaiting_check;
         loop {
+            self.engine.reload_settings_if_changed();
             if !std::mem::take(&mut only_check) {
                 progress = BuildProgress::load(&ws.root)?;
                 if let Some(fingerprint) = self.progress_fingerprint(ws, &mut progress, &mut progress_available, &mut fingerprints)? {

@@ -95,3 +95,55 @@ fn exit_save_preserves_latest_ai_and_pending_app_settings() {
     assert_eq!(session.settings.mode, saved.mode);
     assert_eq!(session.settings.language, saved.language);
 }
+
+/// #2727: an external `settings_set` write reaches `CraftApp.settings` on refresh and is not
+/// overwritten when a later UI edit saves settings.
+#[test]
+fn external_settings_change_is_not_clobbered_by_later_ui_save() {
+    use craft_anything_engine::{CallOptions, Caller};
+    const CHILD: &str = "CRAFT_ANYTHING_EXTERNAL_SETTINGS_TEST";
+    let Some(dir) = std::env::var_os(CHILD) else {
+        let dir = tempfile::tempdir().unwrap();
+        Process::new(std::env::current_exe().unwrap())
+            .args(["--exact", "external_settings_change_is_not_clobbered_by_later_ui_save", "--nocapture"])
+            .env(CHILD, dir.path())
+            .env("CRAFT_ANYTHING_CONFIG_DIR", dir.path())
+            .timeout(Duration::from_secs(30))
+            .run_checked()
+            .unwrap();
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    assert_eq!(Settings::path(), dir.join("config.toml"));
+    let mut s = Session::isolated(&dir);
+    s.settings.engines.only_configured = true;
+    s.settings.engines.tools.chromium = Some("/nowhere/old-chromium".into());
+    s.settings.save_to(&s.settings_path()).unwrap();
+    s.refresh_settings_stamp();
+    let engine = Arc::new(Engine::new(s));
+    let hub = Arc::new(AiHub::with_stores(engine.clone(), Settings::path(), KeyStore::file_only(dir.join("keys.toml"))));
+    let mut app = CraftApp::new(engine.clone(), hub);
+    app.headless = true;
+
+    // External process (builder's MCP server) changes chromium in config.toml.
+    let mut mcp_session = Session::isolated(&dir);
+    mcp_session.settings = Settings::load_from(&mcp_session.settings_path());
+    mcp_session.refresh_settings_stamp();
+    Engine::new(mcp_session)
+        .call("settings_set", serde_json::json!({"key": "engines.tools.chromium", "value": "/nowhere/new-chromium-browser"}), CallOptions::new(Caller::Mcp))
+        .unwrap();
+
+    // Periodic UI refresh syncs the external change into `CraftApp.settings`.
+    app.mark_dirty();
+    app.tick(&eframe::egui::Context::default());
+    assert_eq!(app.settings.engines.tools.chromium, Some(std::path::PathBuf::from("/nowhere/new-chromium-browser")));
+
+    // A later unrelated UI edit + exit save preserves the external chromium path.
+    app.settings.language = "fr".into();
+    app.settings_changed();
+    app.on_exit();
+
+    let saved = Settings::load();
+    assert_eq!(saved.language, "fr");
+    assert_eq!(saved.engines.tools.chromium, Some(std::path::PathBuf::from("/nowhere/new-chromium-browser")));
+}

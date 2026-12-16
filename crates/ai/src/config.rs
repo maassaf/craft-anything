@@ -65,7 +65,9 @@ pub(crate) fn save_agent_selection(
     entry.options = options;
     next.ai = config.to_table()?;
     next.save_to(path)?;
+    session.drop_site_browser_if_chromium_changed(&next);
     session.settings = next;
+    session.refresh_settings_stamp();
     Ok(true)
 }
 
@@ -565,5 +567,44 @@ mod tests {
         assert_eq!(one("model = \"claude-code\""), ("claude-code".into(), None));
         // Maki named by its program runs Maki's own adapter, not `maki <prompt>` (its terminal interface).
         assert_eq!(one("model = \"anthropic/claude-sonnet-4-6\"\ncommand = \"maki\""), ("maki".into(), Some("anthropic/claude-sonnet-4-6".into())));
+    }
+
+    #[test]
+    fn save_agent_selection_drops_cached_site_browser_when_chromium_changed_on_disk() {
+        use craft_anything_engine::tools::website_tools::SiteBrowser;
+        use std::path::PathBuf;
+
+        let mut session = craft_anything_engine::testing::session();
+        let path = session.settings_path();
+        let mut backend = entry("OpenCode", BackendKind::AgentCli);
+        backend.config.model = "opencode".into();
+        backend.options.cli_model = Some("test/old".into());
+        let mut cfg = AiConfig::default();
+        cfg.upsert(backend.clone());
+        session.settings.ai = cfg.to_table().unwrap();
+        session.settings.engines.tools.chromium = Some(PathBuf::from("/nowhere/old-chromium"));
+        session.settings.save_to(&path).unwrap();
+        session.refresh_settings_stamp();
+
+        craft_anything_engine::testing::cache_stub_site_browser(&mut session).unwrap();
+        assert!(session.ext.get::<SiteBrowser>().is_some());
+
+        // Same chromium on disk: saving a selection keeps the cached browser.
+        let ctx_same = crate::ModelContext { backend: backend.clone(), directory: None };
+        let opts_mid = BackendOptions { cli_model: Some("test/mid".into()), ..Default::default() };
+        assert!(save_agent_selection(&mut session, &path, &ctx_same, opts_mid.clone()).unwrap());
+        assert!(session.ext.get::<SiteBrowser>().is_some(), "unchanged chromium keeps the cached browser");
+
+        // Another process changes chromium on disk before the next selection save.
+        let mut disk = craft_anything_engine::Settings::load_from(&path);
+        disk.engines.tools.chromium = Some(PathBuf::from("/nowhere/new-chromium"));
+        disk.save_to(&path).unwrap();
+
+        backend.options = opts_mid;
+        let ctx_next = crate::ModelContext { backend, directory: None };
+        let opts_new = BackendOptions { cli_model: Some("test/new".into()), ..Default::default() };
+        assert!(save_agent_selection(&mut session, &path, &ctx_next, opts_new).unwrap());
+        assert!(session.ext.get::<SiteBrowser>().is_none(), "changed chromium on disk drops the cached browser");
+        assert_eq!(session.settings.engines.tools.chromium, Some(PathBuf::from("/nowhere/new-chromium")));
     }
 }

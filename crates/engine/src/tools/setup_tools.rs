@@ -218,9 +218,10 @@ pub struct RemovePluginParams {
 }
 
 fn save_settings(ctx: &mut Ctx<'_>, next: Settings) -> Result<String, ToolError> {
-    let path = ctx.session.config_dir().join("config.toml");
+    let path = ctx.session.settings_path();
     next.save_to(&path)?;
     ctx.session.settings = next;
+    ctx.session.refresh_settings_stamp();
     Ok(path.display().to_string())
 }
 
@@ -584,11 +585,11 @@ fn engines_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
     if id == "ghidra" {
         // The session's own file, as every other settings change here: an isolated session must
         // never write the person's real config.toml.
-        let config = ctx.session.config_dir().join("config.toml");
-        let s = &mut ctx.session.settings;
-        if s.ghidra_folder_selects_other(&path) {
-            s.engines.ghidra.install_dir = None;
-            s.save_to(&config)?;
+        let config = ctx.session.settings_path();
+        if ctx.session.settings.ghidra_folder_selects_other(&path) {
+            ctx.session.settings.engines.ghidra.install_dir = None;
+            ctx.session.settings.save_to(&config)?;
+            ctx.session.refresh_settings_stamp();
         }
     }
     Ok(ToolOutput::Value(json!({"installed": id, "path": path.display().to_string()})))
@@ -642,9 +643,11 @@ pub fn with_setting(settings: &Settings, key: &str, value: Value) -> Result<Sett
 fn settings_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: SetParams = parse_params(params)?;
     let next = with_setting(&ctx.session.settings, &p.key, p.value)?;
-    let path = ctx.session.config_dir().join("config.toml");
+    let path = ctx.session.settings_path();
     next.save_to(&path)?;
+    ctx.session.drop_site_browser_if_chromium_changed(&next);
     ctx.session.settings = next;
+    ctx.session.refresh_settings_stamp();
     Ok(ToolOutput::Value(json!({"set": p.key, "path": path.display().to_string()})))
 }
 

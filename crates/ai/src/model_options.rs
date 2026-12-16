@@ -89,8 +89,9 @@ fn set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     update(&mut config, &params)?;
     let mut settings = ctx.session.settings.clone();
     settings.ai = config.to_table()?;
-    settings.save_to(&ctx.session.config_dir().join("config.toml"))?;
+    settings.save_to(&ctx.session.settings_path())?;
     ctx.session.settings = settings;
+    ctx.session.refresh_settings_stamp();
     Ok(ToolOutput::Value(serde_json::json!({"backend": params.backend, "context": params.context})))
 }
 
