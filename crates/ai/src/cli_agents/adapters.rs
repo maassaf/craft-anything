@@ -185,6 +185,13 @@ pub trait AgentAdapter: Send + Sync {
     fn streams_json(&self) -> bool {
         true
     }
+    /// The CLI prints nothing until its turn is done, so a stalled turn can't be told from a
+    /// working one by its output alone: a local run is then judged on its output and its folder's
+    /// files too, and ended when neither shows any sign of work for the returned limit
+    /// ([`silent`](super::silent)). None: only the process's own idle deadline applies.
+    fn silent_turn(&self) -> Option<super::silent::SilentTurn> {
+        None
+    }
     /// Events for one parsed JSON line.
     fn parse(&self, _p: &mut StreamParser, _v: &Value) -> Vec<AgentEvent> {
         Vec::new()

@@ -1123,6 +1123,12 @@ The same loop skipped entries that failed to read and returned what was left as 
 that. Anything skipped while reading is reported with the result (a count, a reason, a typed
 "incomplete" flag), and a test of an error path asserts what the caller is told, not only that
 the loop ended.
+It happened again in the silent-turn watch (#1692): a hash of the project folder stopped at
+20,000 entries in breadth-first order and returned what it had, so a big `node_modules` met first
+used the whole bound, a file the agent kept rewriting deeper down was never hashed, and a working
+turn read as "no change" and was ended. A hash of part of a tree says nothing about the rest: a cut
+look is a typed "unknown" (`silent::Look::Partial`) that nothing may read as "unchanged", and
+folders that aren't the thing being watched (`silent::UNWATCHED_FOLDERS`) get a bound of their own.
 
 **A result with two "what was missed" fields, read as one.** A folder walk says a listing is
 incomplete in `truncated` and names the folders it couldn't list in `unlisted`; five tools read

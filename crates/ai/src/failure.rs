@@ -17,6 +17,9 @@ pub enum FailureKind {
     /// A plan's allowance (Claude's 5-hour or weekly limit) is used up: it comes back in hours,
     /// so trying again before then only fails again (#1919).
     UsageLimit,
+    /// The turn's process was alive but showed no sign of work (no output, no file changed) for
+    /// its whole limit (`cli_agents::silent`, #1692). Trying again would wait as long again.
+    NoProgress,
     Unknown,
 }
 

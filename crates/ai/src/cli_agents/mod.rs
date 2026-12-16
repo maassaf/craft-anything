@@ -14,6 +14,7 @@ pub mod claude_cost;
 pub mod grants;
 pub mod models;
 mod shared;
+pub mod silent;
 pub mod unfinished;
 
 pub(crate) use shared::SharedConversation;
@@ -1306,6 +1307,39 @@ fn nothing_done(backend: &str) -> AgentEvent {
     AgentEvent::TurnDone { backend: backend.to_string(), input_tokens: 0, output_tokens: 0, tokens_unknown: false, cost_usd: None, cost_is_estimate: false }
 }
 
+/// The error that ends a turn the silent-turn watch stopped: what was watched, for how long, and
+/// the adapter's fix. The cancellation's own details (what the program had printed) are kept.
+fn silent_error(agent: &str, limit: Duration, folder: Option<&Path>, fix: &str, stopped: ToolError) -> ToolError {
+    let span = span_text(limit);
+    let watched = match folder {
+        Some(f) => format!("no output, and no file changed in {}", f.display()),
+        None => "no output".to_string(),
+    };
+    let partial = stopped.details.as_ref().and_then(|d| d.get("partial")).cloned().unwrap_or(Value::Null);
+    let mut e = ToolError::new(ErrorCode::TimedOut, format!("{} showed no sign of work for {span} ({watched}), so its turn was ended.", display_for(agent)))
+        .with_details(json!({"deadline": "silent", "limit_ms": u64::try_from(limit.as_millis()).unwrap_or(u64::MAX), "partial": partial}));
+    if !fix.is_empty() {
+        e = e.with_remediation(fix);
+    }
+    e
+}
+
+/// A limit as the person reads it: minutes from two minutes up, else seconds.
+fn span_text(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    if secs >= 120 { format!("{} minutes", secs / 60) } else { format!("{} s", secs.max(1)) }
+}
+
+/// The error for a turn the silent-turn watch ended by the idle deadline, because the project
+/// folder couldn't be judged: the same error, and so the same failure, as the process's own idle
+/// deadline, with the cancellation's details (what the program had printed) kept.
+fn idle_error(agent: &str, idle: Duration, stopped: ToolError) -> ToolError {
+    let partial = stopped.details.as_ref().and_then(|d| d.get("partial")).cloned().unwrap_or(Value::Null);
+    ToolError::new(ErrorCode::TimedOut, format!("{} printed nothing for {} s and was stopped.", display_for(agent), idle.as_secs()))
+        .with_remediation("It may be waiting for input or stuck; run it by hand to check.")
+        .with_details(json!({"deadline": "idle", "idle_timeout_ms": u64::try_from(idle.as_millis()).unwrap_or(u64::MAX), "partial": partial}))
+}
+
 /// How long a turn's process may keep running after its stream already said the turn was done
 /// (Claude Code's final `result` line, or another adapter's equivalent) before we stop waiting on
 /// it. The turn is over once the stream says so; a shutdown hook or cleanup step that hangs after
@@ -1455,6 +1489,13 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     // raised to match, so nothing cuts a long clone short (its defaults stop a quiet tool call at
     // 30 minutes and a background build at 10).
     let (turn, quiet) = if builder { (24 * 3600, 8 * 3600) } else { (30 * 60, 15 * 60) };
+    // An agent that prints nothing until it's done (#1692) is judged here on its output and the
+    // files in its project folder instead of on output alone; its limit is never longer than the
+    // idle deadline it replaces, and while the folder can't be seen in full the idle deadline
+    // applies instead. Over SSH the files are on the other computer, so the idle deadline stays.
+    let silent = remote.is_none().then(|| adapter.silent_turn()).flatten().map(|s| silent::SilentTurn { limit: s.limit.min(Duration::from_secs(quiet)), ..s });
+    let live = silent.map(|s| silent::Liveness::new(s.limit, Duration::from_secs(quiet)));
+    let watched = spec.project.clone().filter(|_| live.is_some());
     let mut env = agent_env(builder.then_some(spec.command_limit), spec.deep, spec.options.effort);
     let tool_env = match &remote {
         None => adapter.mcp_env(&mcp, access),
@@ -1509,10 +1550,14 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     // after rather than whenever it happens to exit (its own shutdown hooks aren't ours to wait on).
     let result_seen: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
     let (result_seen2, result_seen3) = (result_seen.clone(), result_seen.clone());
+    let (live2, live3, live4) = (live.clone(), live.clone(), live.clone());
     let mut proc = (if remote.is_none() { adapter.process(&prog) } else { Process::new(&prog) })
         .args(&argv)
-        .timeout(Duration::from_secs(spec.options.timeout_secs.unwrap_or(turn)))
-        .idle_timeout(Duration::from_secs(quiet));
+        .timeout(Duration::from_secs(spec.options.timeout_secs.unwrap_or(turn)));
+    // The silent-turn watch is this turn's idle deadline: it counts output too.
+    if live.is_none() {
+        proc = proc.idle_timeout(Duration::from_secs(quiet));
+    }
     for (k, v) in &env {
         proc = proc.env(k, v.as_str());
     }
@@ -1520,9 +1565,15 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
         .stdout_cap(4 * 1024 * 1024)
         .cancel_when(move || {
             let seen: Option<std::time::Instant> = *result_seen3.lock().unwrap_or_else(PoisonError::into_inner);
-            stop2.is_stopped() || failed_tools2.load(Ordering::SeqCst) || seen.is_some_and(|at| at.elapsed() >= RESULT_GRACE)
+            stop2.is_stopped()
+                || failed_tools2.load(Ordering::SeqCst)
+                || seen.is_some_and(|at| at.elapsed() >= RESULT_GRACE)
+                || live2.as_ref().is_some_and(|l| l.check())
         })
         .on_stdout_line(move |l| {
+            if let Some(live) = &live3 {
+                live.saw_sign();
+            }
             if failed_tools3.load(Ordering::SeqCst) {
                 return;
             }
@@ -1558,6 +1609,9 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
             }
         })
         .on_stderr_line(move |l| {
+            if let Some(live) = &live4 {
+                live.saw_sign();
+            }
             let mut p = stderr_parser.lock().unwrap_or_else(PoisonError::into_inner);
             let adapter = p.adapter.clone();
             let events = adapter.parse_stderr(&mut p, l);
@@ -1580,7 +1634,28 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     if adapter.prompt_on_stdin() {
         proc = proc.stdin_bytes(adapter.stdin_text(&preamble, text));
     }
+    // Started only now, with nothing left that returns before `finish` below.
+    if let (Some(live), Some(folder)) = (&live, &watched) {
+        let idle = span_text(live.fallback());
+        let tx_partial = tx.clone();
+        let idle_text = idle.clone();
+        let partial = move || {
+            let text = format!(
+                "The project folder has more than {} files and folders to look at outside build and dependency folders, so this turn is judged on its output alone: it's ended after {idle_text} with no output.",
+                silent::MAX_ENTRIES
+            );
+            let _ = tx_partial.send(AgentEvent::Status { text });
+        };
+        if !silent::watch_folder(folder.clone(), craft_anything_engine::workspace::OWN_NAMES, live.clone(), partial) {
+            let _ = tx.send(AgentEvent::Status {
+                text: format!("Couldn't watch the project's files for this turn; it's judged on its output alone and ended after {idle} with no output."),
+            });
+        }
+    }
     let result = proc.run();
+    if let Some(live) = &live {
+        live.finish();
+    }
     let p = parser.lock().unwrap_or_else(PoisonError::into_inner);
     if p.session_missing {
         // The id it reported is the one it couldn't find: the next message starts a new session.
@@ -1594,8 +1669,22 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     // genuine protocol failure (`p.failure`, handled above) and a deadline hit before any result
     // was parsed still are: this never excuses a turn that didn't finish.
     let ended_after_result = p.saw_result && matches!(result.as_ref().err().map(|e| e.code), Some(ErrorCode::Cancelled) | Some(ErrorCode::TimedOut));
+    // Ended by the silent-turn watch, not by the person, a tool-server failure or a finished turn:
+    // as `NoProgress` when the folder was seen in full, else by the idle deadline it stood in for.
+    let watch_ended = live.as_ref().and_then(|l| l.ended()).filter(|_| {
+        matches!(result.as_ref().err().map(|e| e.code), Some(ErrorCode::Cancelled))
+            && !stop.is_stopped()
+            && !failed_tools.load(Ordering::SeqCst)
+            && !ended_after_result
+    });
+    let went_silent = watch_ended == Some(silent::Ended::Silent);
+    let result = match (watch_ended, result) {
+        (Some(silent::Ended::Idle), Err(e)) => Err(idle_error(&agent, live.as_ref().map(|l| l.fallback()).unwrap_or_default(), e)),
+        (_, result) => result,
+    };
     if p.failure.is_none() {
         let failed = match &result {
+            _ if went_silent => Some(TurnFailure::new(FailureKind::NoProgress)),
             Ok(out) if !out.success => Some(TurnFailure::process_exit(out.code)),
             Err(e) if e.code != ErrorCode::Cancelled && !ended_after_result => Some(TurnFailure::from_process(e)),
             _ => None,
@@ -1670,6 +1759,11 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
         // deadline, that ends the turn. Whatever kept the process itself running past that (a
         // shutdown hook, logging, cleanup) isn't ours to wait on or report as a stop or a failure.
         Err(_) if ended_after_result => {}
+        Err(e) if went_silent => {
+            let limit = live.as_ref().map(|l| l.limit()).unwrap_or_default();
+            let fix = silent.map(|s| s.fix).unwrap_or_default();
+            let _ = tx.send(shown.error_event(&agent, silent_error(&agent, limit, watched.as_deref(), fix, e)));
+        }
         Err(e) if e.code == craft_anything_evidence::ErrorCode::Cancelled => {
             let _ = tx.send(AgentEvent::Status { text: "Stopped.".into() });
         }
@@ -2600,6 +2694,162 @@ mod tests {
         if how == "hang" {
             std::thread::sleep(Duration::from_secs(60));
         }
+    }
+
+    const SILENT_CHILD_ENV: &str = "CRAFT_ANYTHING_TEST_SILENT_CHILD";
+    /// Only a folder the test made holds this, so the writing child never writes anywhere else.
+    const SILENT_FIXTURE_MARK: &str = "silent-turn-fixture";
+
+    /// The stand-in agent of `a_silent_turn_*`: it prints nothing of its own until it's done, as
+    /// Hermes's one-shot mode does, and stalls, writes files or answers late as told. Run as an
+    /// ordinary test, it does nothing.
+    #[test]
+    fn silent_child() {
+        let Some(how) = std::env::var_os(SILENT_CHILD_ENV) else { return };
+        match how.to_str() {
+            Some("stall") => std::thread::sleep(Duration::from_secs(60)),
+            Some("writes") => {
+                let here = std::env::current_dir().unwrap();
+                assert!(here.join(SILENT_FIXTURE_MARK).is_file(), "only writes in the test's own folder");
+                std::fs::create_dir_all(here.join("app")).unwrap();
+                for i in 0..16 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    std::fs::write(here.join("app").join(format!("part-{i}.txt")), b"work").unwrap();
+                }
+                println!("\nbuilt it");
+            }
+            // Rewrites one file deep in app/ (no new entry, so no folder above it changes).
+            Some("rewrites") => {
+                let here = std::env::current_dir().unwrap();
+                assert!(here.join(SILENT_FIXTURE_MARK).is_file(), "only writes in the test's own folder");
+                for i in 0..16 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    std::fs::write(here.join("app/src/main.rs"), vec![b'x'; i + 1]).unwrap();
+                }
+                println!("\nbuilt it");
+            }
+            Some("late") => {
+                std::thread::sleep(Duration::from_millis(800));
+                println!("\nthe late answer");
+            }
+            _ => {}
+        }
+    }
+
+    /// One turn of `silent_child` behaving as `how`, judged by a silent-turn watch of `limit`.
+    /// Returns its events and the turn's typed failure.
+    fn silent_turn_run(how: &'static str, limit: Duration) -> (Vec<AgentEvent>, Option<TurnFailure>, std::time::Duration) {
+        silent_turn_run_in(how, limit, |_| {})
+    }
+
+    /// As [`silent_turn_run`], with the project folder filled by `prepare` first.
+    fn silent_turn_run_in(how: &'static str, limit: Duration, prepare: impl FnOnce(&Path)) -> (Vec<AgentEvent>, Option<TurnFailure>, std::time::Duration) {
+        struct StandIn {
+            how: &'static str,
+            limit: Duration,
+        }
+        impl AgentAdapter for StandIn {
+            /// Register the fixture without replacing any built-in agent.
+            fn ids(&self) -> &'static [&'static str] {
+                &["test-silent"]
+            }
+            /// Run only `silent_child` in this test program.
+            fn args(&self, _cx: &ArgsCx) -> Vec<String> {
+                ["--exact", "--test-threads=1", "--nocapture", "cli_agents::tests::silent_child"].map(String::from).to_vec()
+            }
+            fn streams_json(&self) -> bool {
+                false
+            }
+            /// Tell the child how to behave (the runner hands the agent this variable).
+            fn mcp_env(&self, _mcp: &McpCommand, _access: Access) -> Result<Option<(&'static str, String)>, ToolError> {
+                Ok(Some((SILENT_CHILD_ENV, self.how.to_string())))
+            }
+            fn silent_turn(&self) -> Option<silent::SilentTurn> {
+                Some(silent::SilentTurn { limit: self.limit, fix: "Try the stand-in's progress mode." })
+            }
+        }
+        let config =
+            BackendConfig { name: "Test".into(), kind: BackendKind::AgentCli, model: "test-silent".into(), base_url: None, ssh_host: None, enabled: true };
+        let options = BackendOptions { command: Some(std::env::current_exe().unwrap().display().to_string()), ..Default::default() };
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join(SILENT_FIXTURE_MARK), b"").unwrap();
+        prepare(project.path());
+        let mut spec = CliSpec::new(config, options, false, Some(project.path().to_path_buf()));
+        spec.adapters.register(Arc::new(StandIn { how, limit }));
+        let mut c = CliConversation::new(spec);
+        let began = std::time::Instant::now();
+        c.send("go");
+        let deadline = began + Duration::from_secs(30);
+        let mut all = Vec::new();
+        while !all.iter().any(|e| matches!(e, AgentEvent::TurnDone { .. })) {
+            assert!(std::time::Instant::now() < deadline, "{how}: no TurnDone: {all:?}");
+            all.extend(c.poll());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (all, c.last_failure(), began.elapsed())
+    }
+
+    /// #1692: a turn that prints nothing and changes no file is ended once the limit passes, with
+    /// a typed failure that isn't retried and a message naming the cause and the fix, instead of
+    /// waiting for the hours-long idle deadline.
+    #[test]
+    fn a_silent_turn_ends_within_its_limit_with_the_reason_and_the_fix() {
+        let (events, failure, took) = silent_turn_run("stall", Duration::from_secs(1));
+        assert!(took < Duration::from_secs(15), "ended near its 1 s limit, not when the child's 60 s sleep was over: {took:?}");
+        assert_eq!(failure, Some(TurnFailure::new(FailureKind::NoProgress)), "{events:?}");
+        assert!(!failure.is_some_and(TurnFailure::retryable), "a stall isn't tried again");
+        let said = events.iter().find_map(|e| match e {
+            AgentEvent::Error { message, remediation, .. } => Some((message.clone(), remediation.clone())),
+            _ => None,
+        });
+        let (message, remediation) = said.unwrap_or_else(|| panic!("no error: {events:?}"));
+        assert!(message.contains("showed no sign of work for 1 s") && message.contains("no file changed in"), "{message}");
+        assert_eq!(remediation.as_deref(), Some("Try the stand-in's progress mode."));
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Status { text } if text == "Stopped.")), "not reported as the person's stop: {events:?}");
+    }
+
+    /// A turn that prints nothing but keeps changing files in its folder is working: the watch
+    /// never ends it, though it runs twice as long as the limit.
+    #[test]
+    fn a_silent_turn_that_writes_files_is_not_ended() {
+        let (events, failure, took) = silent_turn_run("writes", Duration::from_secs(2));
+        assert!(took >= Duration::from_secs(4), "it ran to its end: {took:?}");
+        assert_eq!(failure, None, "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
+        let text: String = events.iter().filter_map(|e| if let AgentEvent::TextDelta { text } = e { Some(text.as_str()) } else { None }).collect();
+        assert!(text.contains("built it"), "its answer arrived: {events:?}");
+    }
+
+    /// #1692 review: a `node_modules` bigger than one look, listed before the agent's files, used
+    /// up the look's bound, so a file the agent kept rewriting deeper down was never seen and the
+    /// working turn was ended as `NoProgress`. Folders that aren't the agent's work are glanced at
+    /// on their own, and the rewrites keep the turn alive.
+    #[test]
+    fn a_silent_turn_writing_beside_a_huge_dependency_folder_is_not_ended() {
+        let (events, failure, took) = silent_turn_run_in("rewrites", Duration::from_secs(2), |root| {
+            // Every entry of node_modules sits one level down, so a breadth-first walk lists all of
+            // them before app/src's own entries, whichever top-level folder comes first.
+            let deps = root.join("node_modules");
+            std::fs::create_dir_all(&deps).unwrap();
+            for i in 0..=silent::MAX_ENTRIES {
+                std::fs::write(deps.join(format!("{i}.js")), b"").unwrap();
+            }
+            std::fs::create_dir_all(root.join("app/src")).unwrap();
+            std::fs::write(root.join("app/src/main.rs"), b"x").unwrap();
+        });
+        assert!(took >= Duration::from_secs(4), "it ran to its end: {took:?}");
+        assert_eq!(failure, None, "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
+    }
+
+    /// A quiet turn that answers within the limit is an ordinary turn.
+    #[test]
+    fn a_silent_turn_that_answers_late_within_the_limit_is_not_ended() {
+        let (events, failure, _) = silent_turn_run("late", Duration::from_secs(3));
+        assert_eq!(failure, None, "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
+        let text: String = events.iter().filter_map(|e| if let AgentEvent::TextDelta { text } = e { Some(text.as_str()) } else { None }).collect();
+        assert!(text.contains("the late answer"), "{events:?}");
     }
 
     /// #1115: a turn stopped part-way removes the session it started, so the agent's background

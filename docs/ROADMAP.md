@@ -1778,6 +1778,23 @@ Owner: open · Status: in progress
       — claimed: Plastic-time, branch bugfix/r2.2-uninstall-blocker-advice
 - [ ] See whether Hermes still fails on 0.3.0 (#460: the fix its `fixed` label names was already in
       0.3.0 when it was filed, and it gives no version)
+- [x] A Hermes `-z` turn that shows no sign of work (no output, no file changed in the project
+      outside Craft Anything's own files) for 20 minutes (`cli_agents::silent::SILENT_TURN_LIMIT`)
+      ends with `FailureKind::NoProgress`, not retried, and a message that names ACP mode and
+      Hermes's logs, instead of waiting for the builder's 8-hour idle deadline (#1692)
+      (claimed: ilijachrchev, branch bugfix/1692-silent-hermes-turn)
+- [ ] Find why Hermes's one-shot turns in #1692 never finish (Hermes itself, its model or its
+      setup); the watch above only ends them sooner. Run a live Hermes turn through the watch
+- [ ] A silent turn over SSH is still judged on output alone, by the idle deadline: the project's
+      files are on the other computer
+- [x] A look at the project folder cut short by its 20,000-entry bound no longer reads as "no
+      change": tools' stores and caches (`silent::UNWATCHED_FOLDERS`) get a bounded glance of their
+      own, and a look still cut short (`silent::Look::Partial`) hands the turn back to the idle
+      deadline instead of ending it as `NoProgress` (#1692 review)
+- [ ] Watch the agent's process tree's CPU time as a third sign of work for a silent turn
+      (suggested in #1692). `craft_anything_platform` reports no CPU time today: it needs a reading
+      for the whole tree on Linux, macOS, Windows and FreeBSD first, and a turn waiting on a remote
+      model uses none, so it can add signs but not tell a slow answer from a stall
 
 **Approvals:**
 - [ ] **decision** One approval behaviour across agents, and whether we want an auto-approve mode

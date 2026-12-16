@@ -4,6 +4,7 @@
 //! Model `-m` and custom args come before `-z <prompt>`.
 
 use super::*;
+use crate::cli_agents::silent::{SILENT_TURN_LIMIT, SilentTurn};
 
 pub struct Hermes;
 
@@ -33,6 +34,14 @@ impl AgentAdapter for Hermes {
 
     fn streams_json(&self) -> bool {
         false
+    }
+
+    /// One-shot mode prints only when the turn is done (#1692).
+    fn silent_turn(&self) -> Option<SilentTurn> {
+        Some(SilentTurn {
+            limit: SILENT_TURN_LIMIT,
+            fix: "Hermes's one-shot mode reports nothing until it's done, so a stalled turn looks like a working one. Turn on ACP for this backend (\"acp\": true in its settings, or add it with --acp), where Hermes reports its progress as it works, or look in Hermes's own logs (in its ~/.hermes folder) for what it was waiting on.",
+        })
     }
 }
 
@@ -64,5 +73,13 @@ mod tests {
         assert!(AgentAdapters::built_in().for_agent("hermes").ids().contains(&"hermes"), "registered, not the plain adapter");
         assert_eq!(Hermes.required_flags(), (&["--help"][..], &["--oneshot"][..]));
         assert!(!Hermes.plain_fallback());
+    }
+
+    /// #1692: one-shot mode prints only when done, so its turns are watched for signs of work.
+    #[test]
+    fn a_oneshot_turn_is_watched_with_the_shared_limit_and_names_acp() {
+        let watch = Hermes.silent_turn().expect("watched");
+        assert_eq!(watch.limit, SILENT_TURN_LIMIT);
+        assert!(watch.fix.contains("ACP") && watch.fix.contains("logs"), "{}", watch.fix);
     }
 }
