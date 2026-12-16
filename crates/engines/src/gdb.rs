@@ -565,6 +565,22 @@ mod tests {
         write_stand_in_gdb_for(dir, &exe)
     }
 
+    /// Start the stand-in, retrying while Windows briefly denies access to a freshly written script
+    /// (a scanner or indexer holding it).
+    fn start_stand_in_gdb(gdb: &Path) -> GdbSession {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match GdbSession::start(gdb, None, None, &[]) {
+                Ok(sess) => return sess,
+                Err(e) if cfg!(windows) && e.code == ErrorCode::NoPermission && attempt < 50 => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => panic!("could not start stand-in gdb: {e}"),
+            }
+        }
+    }
+
     /// Shell-quoting the fixture executable path escapes apostrophes for `/bin/sh` while preserving plain paths.
     #[test]
     fn stand_in_gdb_shell_quoting_escapes_apostrophes() {
@@ -596,7 +612,7 @@ mod tests {
     fn session_exec_isolates_tokens_and_multiline_quotes() {
         let dir = tempfile::tempdir().unwrap();
         let gdb = write_stand_in_gdb(dir.path());
-        let mut sess = GdbSession::start(&gdb, None, None, &[]).unwrap();
+        let mut sess = start_stand_in_gdb(&gdb);
         let (_, timed_out) = sess.exec("-gdb-version", Duration::from_secs(10), &|| false).unwrap();
         assert!(!timed_out);
 
