@@ -21,6 +21,7 @@ pub mod which;
 #[cfg(windows)]
 pub mod win_handles;
 pub mod window;
+pub mod wine;
 
 pub use capture::{Capture, Event, EventKind, Sig, Spec as CaptureSpec};
 pub use fs::{backup_once, write_atomic, write_atomic_private};

@@ -1979,6 +1979,15 @@ Owner: maintainers · Status: in progress
 - [ ] Window capture tried live on macOS and on a Linux X11 desktop and XWayland, and a game behind
       a launcher. An opt-in macOS probe (`a_started_programs_window_is_pictured`) exists; run with
       the screen locked, it found no window: say the screen is locked, as for Screen Recording
+- [x] A Windows program on Linux starts through Wine for its picture, when `wine` is on PATH:
+      `native_window_capture` checks the file's PE header and runs `wine <program>`, and says Wine
+      is missing instead of failing to start it. Runtime study pictures a Windows game's window the
+      same way in Deep mode; its console runs still start only on Windows. Clean room never reads
+      the file for the header, so there a Windows program is started only on Windows. Verified on
+      Linux with a smoke test (Wine's Notepad under XWayland)
+      — branch feature/r2.4-windows-program-under-wine
+- [ ] A Windows program on macOS through Wine: the same code path is used there, but it has not
+      been run on a Mac with Wine, so macOS support is not verified
 - [ ] Picture a Wayland program's own window through the desktop's screenshot portal
 - [ ] Short scripted input sessions (enigo) to record screens of the original
 - [x] A macOS app bundle picked as an app target (`TipCalc.app`) is studied as a plain folder: the

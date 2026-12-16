@@ -15,6 +15,20 @@ pub(super) fn may_start(program: &Path) -> bool {
     program.is_file() && is_program(program)
 }
 
+/// Whether runtime study may start the program to picture its window: one [`may_start`] allows, or,
+/// in Deep mode, a Windows program on another system when Wine is installed to start it. Its console
+/// runs stay with [`may_start`]: they start the program directly. Clean room never reads the
+/// original, and telling a Windows program from its PE header reads it, so there only
+/// [`may_start`] decides.
+pub(super) fn may_picture(program: &Path, deep: bool) -> bool {
+    may_picture_with(program, deep, |p| craft_anything_platform::wine::runner_for(p).is_some())
+}
+
+/// [`may_picture`] with the Wine check given, so a test can see that Clean room never makes it.
+pub(super) fn may_picture_with(program: &Path, deep: bool, wine_starts: impl FnOnce(&Path) -> bool) -> bool {
+    may_start(program) || (deep && program.is_file() && wine_starts(program))
+}
+
 /// The program a later run reopens for its builder: the one the study looked at, in Deep mode on a
 /// local target, when it is still there. None otherwise (Clean room never opens the original).
 pub(super) fn program_to_reopen(target: &TargetRef, kind: &dyn TargetKind, deep: bool) -> Option<PathBuf> {
@@ -172,7 +186,7 @@ impl Worker {
                         console = true;
                     }
                 }
-                if !console && runtime && may_start(&program) {
+                if !console && runtime && may_picture(&program, deep) {
                     notes.push_str(&self.picture_window(ws, &program, &capture)?);
                 }
                 craft_anything_engine::project::write_atomic(&capture.join("README.md"), notes.as_bytes())?;
@@ -246,7 +260,7 @@ impl Worker {
             path.display()
         );
         let runtime = self.engine.session().settings.runtime_study;
-        if runtime && may_start(path) {
+        if runtime && may_picture(path, false) {
             notes.push_str(&self.picture_window(ws, path, &capture)?);
         }
         craft_anything_engine::project::write_atomic(&capture.join("README.md"), notes.as_bytes())

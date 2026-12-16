@@ -427,6 +427,30 @@ fn a_windows_console_program_is_studied_but_started_only_on_windows() {
     assert!(!study::may_start(folder), "a folder is never started");
 }
 
+/// A Windows game picked on Linux or macOS has its window pictured through Wine, when Wine is
+/// there; it is never run as a console program, which starts it directly.
+#[test]
+fn a_windows_game_is_pictured_where_wine_can_start_it() {
+    let d = tempfile::tempdir().unwrap();
+    let game = d.path().join("Game.exe");
+    std::fs::write(&game, craft_anything_testkit::pe64_subsystem(2)).unwrap();
+    assert_eq!(study::may_picture(&game, true), craft_anything_platform::wine::can_start_windows_programs());
+    assert_eq!(study::may_start(&game), cfg!(windows), "console runs stay where Windows programs run");
+    assert!(!study::may_picture(d.path(), true), "a folder is never started");
+}
+
+/// Clean room reads nothing inside the original: deciding whether to picture a Windows game never
+/// opens its file for the PE header, so off Windows it isn't started there at all.
+#[test]
+fn clean_room_never_reads_a_windows_game_to_picture_it() {
+    let d = tempfile::tempdir().unwrap();
+    let game = d.path().join("Game.exe");
+    std::fs::write(&game, craft_anything_testkit::pe64_subsystem(2)).unwrap();
+    let never_read = |_: &Path| -> bool { panic!("Clean room read the program's file") };
+    assert_eq!(study::may_picture_with(&game, false, never_read), cfg!(windows), "only where it starts without a look inside");
+    assert!(study::may_picture_with(&game, true, |_| true), "Deep mode may look at its header");
+}
+
 #[test]
 fn a_mac_app_bundle_is_studied_through_the_program_it_names() {
     let d = tempfile::tempdir().unwrap();

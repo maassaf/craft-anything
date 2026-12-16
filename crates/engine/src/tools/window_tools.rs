@@ -9,7 +9,7 @@ use craft_anything_platform::process::Process;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod process_tree;
@@ -30,7 +30,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![ToolSpec {
         id: "native_window_capture",
         title: "Picture a program's window",
-        summary: "Start a program (an app or a game), wait for its window, take a picture of it and close the program (Windows, macOS, and Linux with an X display). Optionally save the PNG to `output`, and the UI tree of its windows (as runtime_ui_read reads it; Windows and macOS) to `ui_tree` as JSON. It runs the program, so it needs consent.",
+        summary: "Start a program (an app or a game), wait for its window, take a picture of it and close the program (Windows, macOS, and Linux with an X display; a Windows program on Linux starts through Wine when it is installed, except in Clean room, which never reads the file to tell). Optionally save the PNG to `output`, and the UI tree of its windows (as runtime_ui_read reads it; Windows and macOS) to `ui_tree` as JSON. It runs the program, so it needs consent.",
         beginner: "Opens a program for a few seconds and takes a picture of its window.",
         toolset: Toolset::Runtime,
         effects: Effects::LAUNCHES_PROCESS.union(Effects::EXECUTES_FOREIGN_CODE).union(Effects::WRITES_FILESYSTEM).union(Effects::MUTATES_SESSION),
@@ -63,6 +63,32 @@ pub struct CaptureParams {
     pub ui_tree: Option<PathBuf>,
 }
 
+/// How [`native_window_capture`] starts the program.
+#[derive(Debug, PartialEq)]
+enum Start {
+    Direct,
+    /// Through this Wine: a Windows program off Windows.
+    Wine(PathBuf),
+    /// A Windows program off Windows, with no Wine to start it.
+    WineMissing,
+}
+
+/// Off Windows, a Windows program starts through Wine. Telling one apart reads the file's PE
+/// header, and Clean room reads nothing inside the original, so there the program starts directly,
+/// as any other does, and its file is never opened.
+fn how_to_start(
+    program: &Path,
+    clean_room: bool,
+    on_windows: bool,
+    is_windows_program: impl FnOnce(&Path) -> bool,
+    find_wine: impl FnOnce() -> Option<PathBuf>,
+) -> Start {
+    if clean_room || on_windows || !is_windows_program(program) {
+        return Start::Direct;
+    }
+    find_wine().map_or(Start::WineMissing, Start::Wine)
+}
+
 /// Validate paths before starting a program, run it in the requested folder, then return window
 /// evidence and optional PNG/UI-tree artifacts. Unsupported hosts never start the program.
 fn native_window_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
@@ -87,7 +113,24 @@ fn native_window_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     let dir = p.working_directory.unwrap_or_else(|| p.program.parent().map(PathBuf::from).unwrap_or_default());
     let cancel = ctx.cancel.clone();
     ctx.report(None, format!("Starting {} for {} s…", p.program.display(), wait.as_secs()));
-    let mut running = Process::new(&p.program)
+    let wine = match how_to_start(&p.program, ctx.session.clean_room(), cfg!(windows), craft_anything_platform::wine::is_windows_program, || {
+        craft_anything_platform::which::which("wine")
+    }) {
+        Start::Direct => None,
+        Start::Wine(wine) => Some(wine),
+        Start::WineMissing => {
+            return Err(ToolError::new(
+                ErrorCode::EngineMissing,
+                format!("{} is a Windows program, and Wine isn't installed to start it here.", p.program.display()),
+            )
+            .with_remediation("Install Wine (the `wine` command), or picture it on Windows."));
+        }
+    };
+    let launch = match &wine {
+        Some(wine) => Process::new(wine).arg(&p.program),
+        None => Process::new(&p.program),
+    };
+    let mut running = launch
         .args(&p.args)
         .cwd(&dir)
         .timeout(wait + Duration::from_secs(60))
@@ -171,6 +214,9 @@ fn native_window_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
             _ => {}
         }
     }
+    if let (Some(wine), Some(o)) = (&wine, result.as_object_mut()) {
+        o.insert("started_with".into(), json!(wine.display().to_string()));
+    }
     let mut b =
         EvidenceBuilder::new("native_window_capture", Subject { kind: "program".into(), sha256: None, name: name.clone() }, super::artifact_tools::env(ctx))
             .params(json!({"program": p.program.display().to_string(), "args": p.args, "working_directory": dir, "wait_secs": wait.as_secs()}))
@@ -225,6 +271,23 @@ mod tests {
             let err = e.call("native_window_capture", json!({"program": exe}), CallOptions::new(Caller::Mcp).with_consent(Consent::Granted)).unwrap_err();
             assert_eq!(err.code, code);
         }
+    }
+
+    /// Clean room never opens the program's file to tell a Windows program apart, so a Windows
+    /// game picked there is started as it is, not through Wine. Deep mode reads its header.
+    #[test]
+    fn clean_room_never_reads_the_program_to_pick_wine() {
+        let game = Path::new("/games/Game.exe");
+        let never_read = |_: &Path| -> bool { panic!("Clean room read the program's file") };
+        let never_looked_for = || -> Option<PathBuf> { panic!("Clean room looked for Wine") };
+        for on_windows in [false, true] {
+            assert_eq!(how_to_start(game, true, on_windows, never_read, never_looked_for), Start::Direct);
+        }
+        let wine = PathBuf::from("/usr/bin/wine");
+        assert_eq!(how_to_start(game, false, false, |_| true, || Some(wine.clone())), Start::Wine(wine));
+        assert_eq!(how_to_start(game, false, false, |_| true, || None), Start::WineMissing);
+        assert_eq!(how_to_start(game, false, true, never_read, never_looked_for), Start::Direct, "Windows starts it directly");
+        assert_eq!(how_to_start(game, false, false, |_| false, never_looked_for), Start::Direct, "not a Windows program");
     }
 
     /// A window the probe opens itself (osascript's own NSWindow), pictured as a launched program's.
