@@ -49,6 +49,14 @@ pub mod usage;
 pub mod widgets;
 pub mod workbench;
 
+#[doc(hidden)]
+pub mod testing {
+    /// Activate an inline TSV catalog and language code without registering it in `i18n::LANGUAGES`.
+    pub fn set_custom_catalog(code: &str, source: &str) {
+        crate::i18n::set_custom_catalog(code, source);
+    }
+}
+
 use craft_anything_ai::{AgentEvent, AiHub, BackendConfig, BackendEntry, BackendOptions, Conversation, Detected};
 use craft_anything_engine::evidence::{ErrorCode, Evidence, ToolError, Unknown};
 use craft_anything_engine::tools::site_sign_in::{self, SIGN_IN_TOOL, SIGN_OUT_TOOL};
@@ -2571,6 +2579,10 @@ impl CraftApp {
         if self.applied_theme != Some(want) {
             theme::apply(ctx, want);
             self.applied_theme = Some(want);
+        }
+        let want_rtl = i18n::is_rtl();
+        if ctx.global_style().right_to_left != want_rtl {
+            ctx.all_styles_mut(|s| s.right_to_left = want_rtl);
         }
         self.take_finished_jobs();
         if let Some(url) = self.open_url.take() {

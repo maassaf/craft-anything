@@ -86,6 +86,7 @@ Issues are ranked by people affected and how badly, after leaving out what's alr
 | 3 | R2.7, R2.8 | — | Small gaps left in finished work |
 | 3 | R2.9 Everyday use, R2.10 Pinned builds | — | Open to anyone at any time; most lines stand alone |
 | 3 | R2.11 Project goals, R2.12 More asset providers | R2.9's build lock (R2.11); R5.3's spending decision (R2.12's limits) | Goals from two wide PRs (#416, #503), taken on a line at a time |
+| 3 | R2.13 Right-to-left languages | — | Open to anyone at any time; most lines stand alone |
 | 3 | R1.5 | — | Small leftovers |
 | Any | M3: R3.3, R3.9, R3.11 | — | Open lane |
 | Later | R4.1 macOS CLI | **decision** | Not before M5 |
@@ -3048,6 +3049,22 @@ per PR.
       or is deprecated in a step of its own
 - [ ] A failed paid call to Scenario or ElevenLabs is still counted, as fal's is (#2725)
 - [ ] A live run of each provider with a real key (R5.7)
+
+### R2.13 Right-to-left interface languages
+Owner: maintainers · Status: in progress
+First right-to-left language support (Hebrew and the shared RTL text, chrome, and font pipeline).
+- [x] Core right-to-left UI support on `storytold/egui 0.37` and `craft-ui`: `is_rtl_code`/`is_rtl`
+      detection, legacy `iw` → `he` normalisation, `egui::Style::right_to_left` widget chrome
+      mirroring and runtime direction refresh on language switches (`tr()`/`trf()` kept in logical
+      Unicode order for UAX #9 shaping, accessibility, search, and native menus), plus 760×520
+      minimum-window RTL/LTR layout and BiDi glyph-order checks — claimed: hrb9, branch
+      feat/hebrew-i18n-and-rtl; PR #2181
+- [ ] Hebrew (`he`) UI catalog in `storytold/craft-i18n` and language registration in `LANGUAGES`
+      (follow-up PR on top of #2181)
+- [ ] Mixed-direction prose formatting and RTL directional attributes in complex feed/log views
+- [ ] Right-to-left text editing ergonomics and alignment polish across prompt and search inputs
+- [ ] Full right-to-left screen layout review (sidebar placement, directional icons, and panel
+      order) once the Hebrew catalog lands
 
 ---
 
