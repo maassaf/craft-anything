@@ -1251,8 +1251,9 @@ impl Worker {
             Some(m) if !first && has_history => follow_up(m, kind, api_loop) + &now(),
             // Carrying on after a stop: the same, told to finish what it was doing.
             None if carrying_on && !first && has_history => continue_prompt(kind, api_loop) + &now(),
+            // A later run with no session to carry on gets only the stage the project records (#2186).
             _ => {
-                let b = brief(kind, &cx, opts.message.as_deref());
+                let b = run_brief(kind, &cx, first, opts.message.as_deref());
                 if api_loop { format!("{API_BUILDER}{}\n\n{b}", if sees_pictures { "" } else { BLIND_BUILDER }) } else { b }
             }
         };

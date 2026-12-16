@@ -98,7 +98,7 @@ pub const GHIDRA_STOPPED: &str = "ghidra-stopped";
 pub const GHIDRA_STOP_LOCK: &str = "ghidra-stop.lock";
 
 /// The current `craft.json` format version. Bumping it means appending a step to [`MANIFEST_STEPS`].
-pub const MANIFEST_VERSION: u32 = 10;
+pub const MANIFEST_VERSION: u32 = 11;
 
 /// The steps that bring an older `craft.json` forward; step `i` goes from version `i` to `i + 1`.
 const MANIFEST_STEPS: &[versioned::Step<Value>] = &[
@@ -112,6 +112,7 @@ const MANIFEST_STEPS: &[versioned::Step<Value>] = &[
     manifest_v7_to_v8,
     manifest_v8_to_v9,
     manifest_v9_to_v10,
+    manifest_v10_to_v11,
 ];
 const _: () = assert!(MANIFEST_STEPS.len() == MANIFEST_VERSION as usize, "one step per craft.json version");
 
@@ -196,6 +197,13 @@ fn manifest_v9_to_v10(doc: &mut Value) -> Result<(), String> {
         obj.insert("limits_to_tell".into(), Value::from("changed"));
     }
     Ok(())
+}
+
+/// Version 11 adds the stage of the build method the next run works on (`build_stage`, #2186),
+/// none by default: the whole method, as before. The number is new so an older build, which would
+/// drop the person's stage when it saves, opens such a project read-only instead.
+fn manifest_v10_to_v11(doc: &mut Value) -> Result<(), String> {
+    if doc.is_object() { Ok(()) } else { Err("the manifest isn't a JSON object".into()) }
 }
 
 /// Read a `craft.json` document of any version this build understands. A newer manifest is read
@@ -509,6 +517,47 @@ pub enum WebsiteLanguage {
     Requested { tag: String },
 }
 
+/// One stage of the build method (#2186), in the order a build goes through them. A later build
+/// run with no saved session to carry on is told only its stage's part of the method; the first
+/// build, and a project with no stage recorded, get the whole method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildStage {
+    /// Study the evidence and settle the open questions.
+    Investigate,
+    /// Plan the work as a checklist.
+    Map,
+    /// Write the code.
+    Code,
+    /// Make it build.
+    Compile,
+    /// Check it against the original.
+    Test,
+}
+
+impl BuildStage {
+    /// Every stage, in the order a build goes through them.
+    pub const ALL: [BuildStage; 5] = [BuildStage::Investigate, BuildStage::Map, BuildStage::Code, BuildStage::Compile, BuildStage::Test];
+
+    /// The stage's name in plain words.
+    pub fn label(self) -> &'static str {
+        match self {
+            BuildStage::Investigate => "investigate",
+            BuildStage::Map => "map",
+            BuildStage::Code => "code",
+            BuildStage::Compile => "compile",
+            BuildStage::Test => "test",
+        }
+    }
+}
+
+/// A recorded stage, or none when it names one this build doesn't know (a newer build's), so the
+/// project still opens and the run falls back to the whole method.
+fn known_stage<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BuildStage>, D::Error> {
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 /// A workspace's manifest (`craft.json`): what the person asked for, the target, status and history.
 /// Its schema is published in `docs/schemas/craft.schema.json` (`cargo xtask schemas`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -523,6 +572,12 @@ pub struct Manifest {
     /// None predates this record or means no language was explicitly requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_language: Option<WebsiteLanguage>,
+    /// The stage of the build method the next build run without a saved session works on (#2186).
+    /// The person sets it; nothing moves it on by itself. None, or a stage this build doesn't
+    /// know: the whole method, as before stages were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_stage")]
+    #[schemars(with = "Option<BuildStage>")]
+    pub build_stage: Option<BuildStage>,
     pub target: TargetRef,
     /// The stack chosen for the build ("React + TypeScript (Vite)", "Rust + Bevy"…).
     #[serde(default)]
@@ -648,6 +703,7 @@ impl Manifest {
             name: name.trim().to_string(),
             request: request.trim().to_string(),
             website_language: None,
+            build_stage: None,
             target,
             stack: String::new(),
             status: Status::New,
@@ -710,6 +766,7 @@ impl Manifest {
         self.approvals.clone_from(&other.approvals);
         self.name.clone_from(&other.name);
         self.website_language.clone_from(&other.website_language);
+        self.build_stage = other.build_stage;
     }
 }
 
@@ -1367,7 +1424,8 @@ impl Workspace {
             m.questions,
             m.approvals.clone(),
         );
-        let language = Workspace::open(&self.root)?.manifest.website_language;
+        let disk = Workspace::open(&self.root)?.manifest;
+        let (language, stage) = (disk.website_language, disk.build_stage);
         copy.set_person(|c| {
             c.asset_budget_usd = budget;
             c.build_budget_usd = build_budget;
@@ -1378,6 +1436,7 @@ impl Workspace {
             c.questions = questions;
             c.approvals = approvals;
             c.website_language = language;
+            c.build_stage = stage;
         })?;
         Ok(copy)
     }
@@ -3820,6 +3879,24 @@ mod tests {
             assert_eq!(copy.manifest.website_language, language);
             assert_eq!(Workspace::open(&copy.root).unwrap().manifest.website_language, language, "the copy persists the current choice");
         }
+    }
+
+    #[test]
+    fn a_runs_save_keeps_the_build_stage_the_person_set_meanwhile() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Site", "x", TargetRef::None).unwrap();
+        let mut person = Workspace::open(&ws.root).unwrap();
+        person.set_person(|m| m.build_stage = Some(BuildStage::Compile)).unwrap();
+        ws.save().unwrap();
+        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.build_stage, Some(BuildStage::Compile));
+    }
+
+    #[test]
+    fn a_build_stage_this_build_does_not_know_reads_as_none() {
+        let doc = br#"{"version":11,"name":"x","request":"x","target":{"kind":"none"},"created_ms":1,"updated_ms":1,"build_stage":"deploy"}"#;
+        assert_eq!(read_manifest(doc).unwrap().build_stage, None);
+        let doc = br#"{"version":11,"name":"x","request":"x","target":{"kind":"none"},"created_ms":1,"updated_ms":1,"build_stage":"code"}"#;
+        assert_eq!(read_manifest(doc).unwrap().build_stage, Some(BuildStage::Code));
     }
 
     #[test]

@@ -10,6 +10,9 @@ mod note_progress;
 #[path = "stall_tests.rs"]
 mod stall;
 
+#[path = "brief_stage_tests.rs"]
+mod brief_stage;
+
 #[cfg(unix)]
 #[path = "empty_turn_tests.rs"]
 mod empty_turn;

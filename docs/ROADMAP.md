@@ -706,6 +706,19 @@ Every round spends the person's money or quota. One that can't do anything shoul
       its own shell commands; it said the limit reached none of them (#2973) — claimed:
       justinjohn0306, branch bugfix/r5.3-codex-limit-note
 
+- [x] #2186: a later build run with no saved session to carry on gets only the stage of the
+      method the project records (`build_stage` in craft.json, version 8: investigate, map, code,
+      compile, test), with the rules; the first build, resumed sessions and a project with no stage
+      get the whole method - claimed: ilijachrchev, branch feature/2186-loop-stages
+- [ ] **decision** (#2186): how the stage moves on. The app's own signals (files changed, build
+      passed, check passed), a typed field in the builder's handoff (#2185's next step), or only the
+      person; and whether a run that ends in the same stage with nothing changed counts as stalled
+- [ ] #2186: let the person see and set a project's stage (a tool, the project screen and the
+      activity log), and give each plan step its own stage once plan steps are typed
+- [ ] #2186: offer each stage its own tools (no study tools in a Code or Compile run), measured
+      with the real registry
+- [ ] #2186: run a live build in a single stage and compare its context use with a whole-method run
+
 ### R5.4 Local models can build
 Owner: open · Status: todo
 The built-in agent loop assumes a capable tool-calling model. Reports #24, #44, #110, #403, #417 and

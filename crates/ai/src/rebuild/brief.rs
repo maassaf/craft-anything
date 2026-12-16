@@ -2,6 +2,7 @@
 //! refinements.
 
 use super::*;
+use craft_anything_engine::workspace::BuildStage;
 use craft_anything_engines::assets::{Catalogue, Shape, about_usd};
 
 pub(super) const RULES: &str = "\
@@ -14,24 +15,73 @@ Rules:
 - Never start dev servers, watchers or anything that doesn't exit (npm run dev, npm start, vite, cargo watch). Craft Anything serves and checks the build itself.
 - Finish with 3-5 plain sentences for the person: what you built, what differs from the original or is still unknown, and one idea for what to ask next. No code and no file paths in that summary.";
 
-/// How the builder works, for every kind: it leads, the tools answer with evidence, it tests its
-/// build against the original itself, and nothing unknown is passed off as known.
-/// How to work. The follow-up questions the tools may answer depend on the mode: in Clean room
-/// nothing inside the original is looked at.
-pub(super) fn steps(deep: bool) -> String {
+/// The method's opening line, before its steps.
+const HOW_TO_WORK: &str = "How to work: you lead the investigation and the craft-anything tools answer your questions with evidence.";
+
+/// The Map stage: plan the work as a checklist the person can follow.
+const MAP_STEP: &str = "Make a short checklist with your native checklist or plan tool (TodoWrite when available). If you have no native checklist tool, use Craft Anything's build_checklist tool. Use 3-7 steps in plain words the person can follow (no file names or jargon). If the tool supports activeForm, use a short phrase such as \"Drawing the map\"; the person watches the checklist live, so keep it updated as you go.";
+
+/// The whole method's build step: the Code and Compile stages together.
+const BUILD_STEP: &str = "Build it in app/ and fix errors until the build succeeds.";
+
+/// The Code stage on its own.
+const CODE_STEP: &str = "Write the code in app/ for the next open steps of your checklist, from the evidence and what app/ already holds, and build it once. Don't study the original again in this run unless something you need to write the code is missing.";
+
+/// The Compile stage on its own.
+const COMPILE_STEP: &str = "Build what app/ holds and fix errors until the build succeeds. Don't add features in this run.";
+
+/// The Test stage: check the build against the original.
+const TEST_STEP: &str = "Test it against the original with rebuild_check: it runs the same checks Craft Anything runs after your turn and lists what differs and what couldn't be compared. Fix the results it says another builder turn can resolve, then build and check again. When it says another builder turn cannot resolve a comparison, stop retrying that comparison, keep it unverified and state the limit in your reply.";
+
+/// The last step of every run, whole method or one stage.
+const WRAP_UP_STEP: &str =
+    "Before you reply, go through your checklist and core_unknowns_show once more: settle what one more look can settle, and say what's left in your summary.";
+
+/// The Investigate stage: study the evidence. The follow-up questions the tools may answer depend
+/// on the mode: in Clean room nothing inside the original is looked at.
+fn investigate_step(deep: bool) -> String {
     let follow_up = if deep {
         "capture another width or an opened state into a new folder under checks/, inspect a page or a bundle, look up a program's strings or functions by their exact names, read a game's settings or files."
     } else {
         "capture another width or an opened state of a website into a new folder under checks/, or ask the person with core_person_ask. Clean room: nothing inside the original is looked at, so never open, read, list, fetch, run or decompile its files, its folder, its pages' code or its program, with any tool."
     };
     format!(
-        "How to work: you lead the investigation and the craft-anything tools answer your questions with evidence.
-1) Study the evidence, overview first (the README and summaries before the details). Where it leaves a gap that matters to the result, ask a focused follow-up with the craft-anything tools instead of guessing: {follow_up} Don't repeat a call that already answered. Record each question the evidence doesn't answer yet with core_unknown_add (the question, what would settle it as probes, and how much it matters as severity), and when a later look answers it, close it with core_unknown_edit (status resolved, the resolution and the evidence ids that settle it); until then say in it what you did instead (an estimate, a placeholder or a question for the person). Missing evidence is never proof, so mark what you estimated.
-2) Make a short checklist with your native checklist or plan tool (TodoWrite when available). If you have no native checklist tool, use Craft Anything's build_checklist tool. Use 3-7 steps in plain words the person can follow (no file names or jargon). If the tool supports activeForm, use a short phrase such as \"Drawing the map\"; the person watches the checklist live, so keep it updated as you go.
-3) Build it in app/ and fix errors until the build succeeds.
-4) Test it against the original with rebuild_check: it runs the same checks Craft Anything runs after your turn and lists what differs and what couldn't be compared. Fix the results it says another builder turn can resolve, then build and check again. When it says another builder turn cannot resolve a comparison, stop retrying that comparison, keep it unverified and state the limit in your reply.
-5) Before you reply, go through your checklist and core_unknowns_show once more: settle what one more look can settle, and say what's left in your summary."
+        "Study the evidence, overview first (the README and summaries before the details). Where it leaves a gap that matters to the result, ask a focused follow-up with the craft-anything tools instead of guessing: {follow_up} Don't repeat a call that already answered. Record each question the evidence doesn't answer yet with core_unknown_add (the question, what would settle it as probes, and how much it matters as severity), and when a later look answers it, close it with core_unknown_edit (status resolved, the resolution and the evidence ids that settle it); until then say in it what you did instead (an estimate, a placeholder or a question for the person). Missing evidence is never proof, so mark what you estimated."
     )
+}
+
+/// How the builder works, for every kind: it leads, the tools answer with evidence, it tests its
+/// build against the original itself, and nothing unknown is passed off as known. The whole
+/// method, every stage in order.
+pub(super) fn steps(deep: bool) -> String {
+    format!("{HOW_TO_WORK}\n1) {}\n2) {MAP_STEP}\n3) {BUILD_STEP}\n4) {TEST_STEP}\n5) {WRAP_UP_STEP}", investigate_step(deep))
+}
+
+/// One stage's own step of the method (#2186).
+pub(super) fn stage_step(stage: BuildStage, deep: bool) -> String {
+    match stage {
+        BuildStage::Investigate => investigate_step(deep),
+        BuildStage::Map => MAP_STEP.to_string(),
+        BuildStage::Code => CODE_STEP.to_string(),
+        BuildStage::Compile => COMPILE_STEP.to_string(),
+        BuildStage::Test => TEST_STEP.to_string(),
+    }
+}
+
+/// The method for a run that is one stage of the build (#2186): the opening line, that stage's
+/// step and the last step every run ends with, and nothing from the other stages.
+pub(super) fn stage_steps(stage: BuildStage, deep: bool) -> String {
+    format!(
+        "{HOW_TO_WORK}\nThis run is one stage of the build: {}. Do only this stage's work; the other stages are separate runs.\n1) {}\n2) {WRAP_UP_STEP}",
+        stage.label(),
+        stage_step(stage, deep)
+    )
+}
+
+/// A stage that studies the original, and so is told what was captured of it and the kind's full
+/// sections (a game's decompiling notes among them); the others get the kind's current settings.
+fn studies(stage: BuildStage) -> bool {
+    matches!(stage, BuildStage::Investigate | BuildStage::Map)
 }
 
 /// What the builder is told for the stack (from `stacks.toml`).
@@ -120,6 +170,28 @@ const FLATPAK_NOTE: &str = "Craft Anything is running as a Flatpak here, and its
 /// The first message to the builder: the request, the evidence, the kind's goal and stack steps,
 /// the shared rules, then the kind's own sections. `extra`: what the person also said.
 pub(super) fn brief(kind: &dyn TargetKind, cx: &BriefCx, extra: Option<&str>) -> String {
+    assemble(kind, cx, None, extra)
+}
+
+/// The brief for a run that is one stage of the build (#2186): the same request, goal, stack
+/// steps, rules and notes as [`brief`], with only `stage`'s part of the method. A stage that
+/// doesn't study the original (Code, Compile, Test) isn't told what was captured of it or the
+/// kind's study sections (a game's decompiling notes), only the kind's current settings.
+pub(super) fn stage_brief(kind: &dyn TargetKind, cx: &BriefCx, stage: BuildStage, extra: Option<&str>) -> String {
+    assemble(kind, cx, Some(stage), extra)
+}
+
+/// The brief a build run starts from when it has no session to carry on: the whole method for the
+/// first build, or when the project records no stage; otherwise only the recorded stage's part.
+pub(super) fn run_brief(kind: &dyn TargetKind, cx: &BriefCx, first: bool, extra: Option<&str>) -> String {
+    match cx.ws.manifest.build_stage.filter(|_| !first) {
+        Some(stage) => stage_brief(kind, cx, stage, extra),
+        None => brief(kind, cx, extra),
+    }
+}
+
+/// [`brief`] with the whole method (`stage` none) or [`stage_brief`] with one stage's part.
+fn assemble(kind: &dyn TargetKind, cx: &BriefCx, stage: Option<BuildStage>, extra: Option<&str>) -> String {
     let ws = cx.ws;
     let m = &ws.manifest;
     let target = match &m.target {
@@ -151,22 +223,34 @@ pub(super) fn brief(kind: &dyn TargetKind, cx: &BriefCx, extra: Option<&str>) ->
         TargetRef::Website { .. } if super::kinds::website::captured_signed_in(ws) => format!("{capture}\n\n{SIGNED_IN_NOTE}"),
         _ => capture,
     };
+    let studying = stage.is_none_or(studies);
+    let capture = if studying { format!("{capture}\n\n") } else { String::new() };
+    let method = match stage {
+        Some(stage) => stage_steps(stage, cx.deep),
+        None => steps(cx.deep),
+    };
     let goal = if m.own_project() { "what their request asks of the project in this folder" } else { kind.goal() };
     let mut s = format!(
         "You are the builder inside Craft Anything, rebuilding software for a person who doesn't code.\n\n\
-         Their request: \"{}\"\nTarget: {target}\nYour working folder is the project workspace ({}).\n\n{capture}\n\n\
-         What to build: {}.\n\nHow to build it, unless their request says otherwise: {}\n\n{}\n\n{RULES}",
+         Their request: \"{}\"\nTarget: {target}\nYour working folder is the project workspace ({}).\n\n{capture}\
+         What to build: {}.\n\nHow to build it, unless their request says otherwise: {}\n\n{method}\n\n{RULES}",
         m.request,
         ws.root.display(),
         goal,
         stack_and_library_steps(m, cx.editor),
-        steps(cx.deep),
     );
-    for section in kind.brief_sections(cx) {
-        s.push_str(&format!("\n\n{section}"));
-    }
-    if let Some(note) = pictures_note(ws, kind, sees) {
-        s.push_str(&format!("\n\n{note}"));
+    if studying {
+        for section in kind.brief_sections(cx) {
+            s.push_str(&format!("\n\n{section}"));
+        }
+        if let Some(note) = pictures_note(ws, kind, sees) {
+            s.push_str(&format!("\n\n{note}"));
+        }
+    } else {
+        for section in kind.follow_up_sections(cx) {
+            s.push_str(&format!("\n\n{section}"));
+        }
+        s.push_str(&pictures_reminder(ws, sees));
     }
     if let Some(note) = start_files_note(m) {
         s.push_str(&format!("\n\n{note}"));

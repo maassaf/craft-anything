@@ -74,6 +74,17 @@
       ],
       "format": "double"
     },
+    "build_stage": {
+      "description": "The stage of the build method the next build run without a saved session works on (#2186).\nThe person sets it; nothing moves it on by itself. None, or a stage this build doesn't\nknow: the whole method, as before stages were kept.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BuildStage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "builder": {
       "description": "The AI the person chose to build this project (a backend's name); none: the default\nbuilder. The person's, like the budget.",
       "type": [
@@ -238,6 +249,36 @@
           "description": "Not done, without asking: the builder is told to find another way.",
           "type": "string",
           "const": "refuse"
+        }
+      ]
+    },
+    "BuildStage": {
+      "description": "One stage of the build method (#2186), in the order a build goes through them. A later build\nrun with no saved session to carry on is told only its stage's part of the method; the first\nbuild, and a project with no stage recorded, get the whole method.",
+      "oneOf": [
+        {
+          "description": "Study the evidence and settle the open questions.",
+          "type": "string",
+          "const": "investigate"
+        },
+        {
+          "description": "Plan the work as a checklist.",
+          "type": "string",
+          "const": "map"
+        },
+        {
+          "description": "Write the code.",
+          "type": "string",
+          "const": "code"
+        },
+        {
+          "description": "Make it build.",
+          "type": "string",
+          "const": "compile"
+        },
+        {
+          "description": "Check it against the original.",
+          "type": "string",
+          "const": "test"
         }
       ]
     },
