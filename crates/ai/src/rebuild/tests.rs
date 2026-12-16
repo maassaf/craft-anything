@@ -7,6 +7,9 @@ mod website_language;
 #[path = "note_progress_tests.rs"]
 mod note_progress;
 
+#[path = "preamble_tests.rs"]
+mod preamble_run;
+
 #[path = "stall_tests.rs"]
 mod stall;
 

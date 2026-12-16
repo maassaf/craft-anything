@@ -159,6 +159,13 @@
         }
       ]
     },
+    "reference_docs": {
+      "description": "Files the person wants every builder run to read first (a code map, a roadmap), each with\nwhat it's for. The person's: only they change the list (`project_reference_docs_set`).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReferenceDoc"
+      }
+    },
     "request": {
       "description": "What the person asked for, in their words.",
       "type": "string"
@@ -404,6 +411,24 @@
           "type": "string",
           "const": "decide"
         }
+      ]
+    },
+    "ReferenceDoc": {
+      "description": "One of a project's reference docs ([`Manifest::reference_docs`]).",
+      "type": "object",
+      "properties": {
+        "about": {
+          "description": "What it's for, in a few words (\"where each part of the code is\").",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file, relative to the project folder (`../CODE_MAP.md`) or absolute.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
       ]
     },
     "Status": {

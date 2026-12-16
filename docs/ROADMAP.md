@@ -2938,6 +2938,31 @@ Gaps found while using the app for real projects.
       - claimed: ilijachrchev, branch feature/57-browse-deep-findings
 - [ ] Ask about one row inside a saved record (one function of a saved functions list, one
       string), not only the whole record (#57)
+- [x] Every run's first prompt ends with where the project stands, read from disk when the run
+      starts (#2185, `rebuild::preamble`): the person's reference docs (`reference_docs` in
+      craft.json, version 11, set with `project_reference_docs_set`; an agent's call is refused),
+      the last handoff's next step or, when it named none, the first plan step not done, the
+      plan's progress and where files may change. A run after an earlier one always gets it,
+      saying so when there's no handoff or plan yet. Every builder run's first prompt, a new
+      project's first included, ends with the instruction to call `core_handoff_write` with
+      `next` (a typed field, not a line in the text); a builder's handoff without it is kept,
+      flagged (`next_missing`), the builder is told, and the next run's preamble says so
+      - claimed: ilijachrchev, branch feature/2185-loop-preamble
+- [ ] Edit a project's reference docs in the app (the project's settings), not only with
+      `project_reference_docs_set` from the CLI or MCP (#2185)
+- [ ] Show the reference docs and the next step a run started from in the activity log (#2185)
+- [ ] The preamble also says what the last run changed: files touched, whether the build and
+      the check passed, or "no source changes" (#2185)
+- [ ] A lean local builder (`LOCAL_BUILDER_CORE`) isn't offered `core_handoff_write`, but every
+      run's first prompt tells it to call it: offer it the tool or leave the line out for a lean
+      builder, which the run can't tell before the first turn today (#2185)
+- [ ] When a run ends without a handoff that has a next step, the app writes one naming the
+      first plan step not done, so the next run's handoff is never missing (#2185; today the
+      preamble falls back to that step without writing it)
+- [ ] With the build loop (#1785, not on main yet): a loop run with no source change counts
+      as stalled and the next run's preamble says so; the built-in loop prompt reads the
+      handoff, goes to its next step, builds and checks, and writes a handoff with `next`
+      (#2185). The loop's stage per run (#2186) goes in the same preamble
 - [ ] The local builder's core tool list (`LOCAL_BUILDER_CORE`, `crates/ai/src/agent.rs`) names
       `rebuild_words`, `assets_spent` and `assets_note`, which are functions, not tools. Drop them,
       and test that every name in the list is a registered tool (found reviewing #503)

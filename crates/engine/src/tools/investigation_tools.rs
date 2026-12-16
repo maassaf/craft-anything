@@ -102,7 +102,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "core_handoff_write",
             title: "Write the handoff",
-            summary: "Rewrite the handoff note: where we are, what's next, traps to avoid. Write it at the end of every turn so the next turn (or agent) resumes without re-deriving.",
+            summary: "Rewrite the handoff note: where we are, what's next, traps to avoid, and `next`, the one concrete step the next turn starts with (which plan step, and the file or function to start in). Write it at the end of every turn so the next turn (or agent) resumes without re-deriving. A builder's handoff needs `next`: the app starts the next run from it, and one without it is kept but flagged as missing it.",
             beginner: "Leave a note so we can pick up exactly where we left off.",
             toolset: Toolset::Core,
             effects: w,
@@ -204,6 +204,14 @@ pub struct Investigation {
     pub findings: Vec<Finding>,
     #[serde(default)]
     pub handoff: Option<String>,
+    /// The handoff's next step (`core_handoff_write`'s `next`): what the next turn starts with.
+    /// Each handoff replaces it, so a handoff written without one leaves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// The last handoff came from a builder in a build and named no `next` (#2185): its text was
+    /// kept, and the next run's first prompt says the step is missing. Each handoff resets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub next_missing: bool,
     #[serde(default)]
     pub updated: Option<String>,
 }
@@ -257,6 +265,12 @@ pub(crate) fn refresh(session: &mut Session) {
 
 fn dir(session: &Session) -> Option<PathBuf> {
     session.project.as_ref().map(|p| p.root.join("investigation"))
+}
+
+/// The investigation kept in the project folder `project` (a `.cany`), as it is on disk now;
+/// empty when there's none or it can't be read, as [`load`] reads it.
+pub fn load_project(project: &std::path::Path) -> Investigation {
+    std::fs::read(project.join("investigation").join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// The current investigation state (from the project when one is open, else the session).
@@ -421,7 +435,12 @@ pub fn render(inv: &Investigation) -> Vec<(&'static str, String)> {
     for f in &inv.findings {
         fnd.push_str(&format!("- **{}** {} ({}; evidence: {})\n", f.id, f.statement, f.confidence.plain_label(), f.evidence_ids.join(", ")));
     }
-    let handoff = format!("# Handoff\n\n{}\n", inv.handoff.clone().unwrap_or_else(|| "_No handoff yet._".into()));
+    let mut handoff = format!("# Handoff\n\n{}\n", inv.handoff.clone().unwrap_or_else(|| "_No handoff yet._".into()));
+    if let Some(next) = &inv.next {
+        handoff.push_str(&format!("\nNext: {next}\n"));
+    } else if inv.next_missing {
+        handoff.push_str("\nNext: _missing (the builder gave no `next`)._\n");
+    }
     vec![("brief.md", brief), ("plan.md", plan), ("hypotheses.md", hyp), ("findings.md", fnd), ("handoff.md", handoff)]
 }
 
@@ -434,6 +453,8 @@ fn out(inv: &Investigation, session: &Session) -> ToolOutput {
         "hypotheses": inv.hypotheses,
         "findings": inv.findings,
         "handoff": inv.handoff,
+        "next": inv.next,
+        "next_missing": inv.next_missing,
         "stored_in": dir(session).map(|d| d.display().to_string()).unwrap_or_else(|| "session (no project open)".into()),
     }))
 }
@@ -695,14 +716,41 @@ fn core_finding_edit(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
 pub struct HandoffParams {
     /// Where we are, what's next, and traps to avoid. Replaces the previous handoff.
     pub text: String,
+    /// The one concrete step the next turn starts with: the plan step, and the file or function
+    /// to start in ("step 2, the HUD: start in app/src/hud.rs draw_hud"). A builder must give it:
+    /// its handoff without one is kept, but flagged as missing its next step.
+    #[serde(default)]
+    pub next: Option<String>,
 }
+
+/// Whether this call comes from a builder in a build: an agent calling the tool server a build
+/// started (it has the build's inbox). Its handoff is what the next run starts from.
+fn builder_call(ctx: &Ctx<'_>) -> bool {
+    matches!(ctx.caller, crate::Caller::Mcp | crate::Caller::Agent) && ctx.session.ext.get::<crate::inbox::InboxDir>().is_some()
+}
+
+/// What a builder is told when its handoff has no `next`.
+pub const NEXT_MISSING: &str = "The handoff was kept, but it has no `next`, so the next run won't know where to start. Call core_handoff_write again with the same text and `next`: the plan step to do next and the file or function to start in, for example \"step 2, the HUD: start in app/src/hud.rs draw_hud\".";
 
 fn core_handoff_write(ctx: &mut Ctx<'_>, p: Value) -> Result<ToolOutput, ToolError> {
     let p: HandoffParams = parse_params(p)?;
+    let next = p.next.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    // A builder's handoff without a next step is still kept (a builder that doesn't call again
+    // would otherwise end with no handoff at all), flagged so the next run is told it's missing.
+    let next_missing = next.is_none() && builder_call(ctx);
     let guard = lock_update(ctx.session, &ctx.cancel)?;
     let mut inv = load_for_update(ctx.session, &guard)?;
     inv.handoff = Some(p.text);
+    inv.next = next;
+    inv.next_missing = next_missing;
     let inv = save(ctx.session, inv, &guard)?;
+    if next_missing {
+        return Ok(ToolOutput::Value(json!({
+            "revision": inv.revision,
+            "next_missing": true,
+            "warning": NEXT_MISSING,
+        })));
+    }
     Ok(ToolOutput::Value(json!({"revision": inv.revision})))
 }
 
@@ -981,6 +1029,52 @@ mod tests {
         let err = call(&e, "core_plan_update", json!({"steps": [], "based_on_revision": rev + 7})).unwrap_err();
         assert_eq!(err.code, craft_anything_evidence::ErrorCode::StaleRevision);
         assert!(call(&e, "core_journal_read", json!({})).is_err());
+    }
+
+    /// #2185: a builder's handoff (an agent in a session a build points at its inbox) needs a next
+    /// step. One without it is still kept, flagged as missing it, and the builder is told; the
+    /// person, and an agent outside a build, may leave it out unflagged, and each handoff replaces
+    /// the next step and the flag with its own.
+    #[test]
+    fn a_builders_handoff_without_a_next_step_is_kept_and_flagged() {
+        use super::load_project;
+        use craft_anything_evidence::ErrorCode;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::create(&dir.path().join("p.cany"), "p", Purpose::Education).unwrap();
+        let mut s = crate::testing::session();
+        s.open_project(project).unwrap();
+        let e = Engine::new(s);
+        let write = |caller, p: serde_json::Value| e.call("core_handoff_write", p, CallOptions::new(caller));
+        let handoff_md = || std::fs::read_to_string(dir.path().join("p.cany").join("investigation").join("handoff.md")).unwrap();
+        let out = write(Caller::Agent, json!({"text": "outside a build", "next": "  "})).unwrap().to_json();
+        let inv = load_project(&dir.path().join("p.cany"));
+        assert_eq!((inv.next, inv.next_missing), (None, false), "a blank next step is none, and outside a build it isn't flagged");
+        assert!(out["result"].get("next_missing").is_none(), "{out}");
+        e.session().ext.insert(Arc::new(crate::inbox::InboxDir(dir.path().join("inbox"))));
+        write(Caller::Agent, json!({"text": "first", "next": " step 2: start in app/src/hud.rs "})).unwrap();
+        assert!(handoff_md().contains("first") && handoff_md().contains("Next: step 2: start in app/src/hud.rs"), "{}", handoff_md());
+        for (caller, text) in [(Caller::Agent, "agent, no next"), (Caller::Mcp, "builder, no next")] {
+            let out = write(caller, json!({"text": text})).unwrap().to_json();
+            assert_eq!(out["result"]["next_missing"], true, "{out}");
+            assert!(out["result"]["warning"].as_str().is_some_and(|w| w.contains("has no `next`") && w.contains("again")), "{out}");
+            let inv = load_project(&dir.path().join("p.cany"));
+            assert_eq!((inv.handoff.as_deref(), inv.next.as_deref(), inv.next_missing), (Some(text), None, true), "kept, flagged");
+        }
+        assert!(handoff_md().contains("builder, no next") && handoff_md().contains("Next: _missing"), "{}", handoff_md());
+        let shown = e.call("core_investigation_show", json!({}), CallOptions::new(Caller::Mcp)).unwrap().to_json();
+        assert_eq!(shown["result"]["next_missing"], true, "{shown}");
+        let err = write(Caller::Mcp, json!({})).map(|_| ()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadInput, "text is still required");
+        write(Caller::Mcp, json!({"text": "fixed", "next": "step 3"})).unwrap();
+        let inv = load_project(&dir.path().join("p.cany"));
+        assert_eq!((inv.next.as_deref(), inv.next_missing), (Some("step 3"), false), "a handoff with a next step clears the flag");
+        write(Caller::Mcp, json!({"text": "no next again"})).unwrap();
+        write(Caller::Cli, json!({"text": "the person's note"})).unwrap();
+        let inv = load_project(&dir.path().join("p.cany"));
+        assert_eq!((inv.handoff.as_deref(), inv.next, inv.next_missing), (Some("the person's note"), None, false), "the person's isn't flagged");
+        let shown = e.call("core_investigation_show", json!({}), CallOptions::new(Caller::Mcp)).unwrap().to_json();
+        assert!(shown["result"]["next"].is_null() && shown["result"]["next_missing"] == false, "{shown}");
     }
 
     #[test]

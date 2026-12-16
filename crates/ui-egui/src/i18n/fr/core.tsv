@@ -532,6 +532,7 @@ Add pictures	Ajouter des images
 Those aren't pictures we can use (PNG, JPEG, WebP or GIF, up to 20 MB).	Ces images ne sont pas utilisables (PNG, JPEG, WebP ou GIF, jusqu'à 20 Mo).
 Added {n} picture(s). The builder uses them from your next change.	{n} image(s) ajoutée(s). Le constructeur les utilisera dès votre prochaine modification.
 Choose what the builder's questions get	Choisir comment traiter les questions du constructeur
+Choose a project's reference docs	Choisir les documents de référence du projet
 Start it	Le démarrer
 Load a screenshot	Charger une capture d'écran
 Plan	Plan

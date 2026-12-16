@@ -244,6 +244,7 @@ Choose a function, string or section to see it here.	选择函数、字符串或
 Choose an AI's job	选择 AI 的职责
 Choose the folder Ghidra is installed in.	选择 Ghidra 的安装文件夹。
 Choose what the builder's questions get	选择如何处理构建助手的问题
+Choose a project's reference docs	选择项目的参考文档
 Choose what to recreate, say what you want, then press Start.	选择要重现的对象，描述你的需求，然后点击开始。
 Choose…	选择…
 Classes	类

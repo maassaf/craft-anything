@@ -98,7 +98,7 @@ pub const GHIDRA_STOPPED: &str = "ghidra-stopped";
 pub const GHIDRA_STOP_LOCK: &str = "ghidra-stop.lock";
 
 /// The current `craft.json` format version. Bumping it means appending a step to [`MANIFEST_STEPS`].
-pub const MANIFEST_VERSION: u32 = 10;
+pub const MANIFEST_VERSION: u32 = 11;
 
 /// The steps that bring an older `craft.json` forward; step `i` goes from version `i` to `i + 1`.
 const MANIFEST_STEPS: &[versioned::Step<Value>] = &[
@@ -112,6 +112,7 @@ const MANIFEST_STEPS: &[versioned::Step<Value>] = &[
     manifest_v7_to_v8,
     manifest_v8_to_v9,
     manifest_v9_to_v10,
+    manifest_v10_to_v11,
 ];
 const _: () = assert!(MANIFEST_STEPS.len() == MANIFEST_VERSION as usize, "one step per craft.json version");
 
@@ -196,6 +197,12 @@ fn manifest_v9_to_v10(doc: &mut Value) -> Result<(), String> {
         obj.insert("limits_to_tell".into(), Value::from("changed"));
     }
     Ok(())
+}
+
+/// Version 11 adds the person's reference docs (`reference_docs`), none by default. The number is
+/// new so an older build, which would drop the list when it saves, opens such a project read-only.
+fn manifest_v10_to_v11(doc: &mut Value) -> Result<(), String> {
+    if doc.is_object() { Ok(()) } else { Err("the manifest isn't a JSON object".into()) }
 }
 
 /// Read a `craft.json` document of any version this build understands. A newer manifest is read
@@ -619,7 +626,27 @@ pub struct Manifest {
     /// saves, which costs at most one more reminder, so the format version stays.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decompiled: bool,
+    /// Files the person wants every builder run to read first (a code map, a roadmap), each with
+    /// what it's for. The person's: only they change the list (`project_reference_docs_set`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_docs: Vec<ReferenceDoc>,
 }
+
+/// One of a project's reference docs ([`Manifest::reference_docs`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceDoc {
+    /// The file, relative to the project folder (`../CODE_MAP.md`) or absolute.
+    pub path: String,
+    /// What it's for, in a few words ("where each part of the code is").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+}
+
+/// Most reference docs a project keeps, and the longest path or note: the list goes into every
+/// run's first prompt, which some agents take on their command line.
+pub const REFERENCE_DOCS_MAX: usize = 12;
+pub const REFERENCE_DOC_CHARS: usize = 300;
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
@@ -675,6 +702,7 @@ impl Manifest {
             awaiting_check: false,
             not_working_checks: 0,
             decompiled: false,
+            reference_docs: Vec::new(),
         }
     }
 
@@ -710,6 +738,7 @@ impl Manifest {
         self.approvals.clone_from(&other.approvals);
         self.name.clone_from(&other.name);
         self.website_language.clone_from(&other.website_language);
+        self.reference_docs.clone_from(&other.reference_docs);
     }
 }
 
@@ -3269,6 +3298,27 @@ mod tests {
         // An unknown kind isn't read as something else.
         let unknown = MANIFEST_V0.replacen('{', r#"{ "version": 3, "approvals": {"everything": "allow"},"#, 1);
         assert!(read_manifest(unknown.as_bytes()).is_err());
+    }
+
+    /// #2185: a version-7 craft.json opens with no reference docs; the person's list survives a
+    /// run's save from an older copy and is written only when set.
+    #[test]
+    fn reference_docs_survive_an_old_manifest_and_a_stale_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let v10 = MANIFEST_V0.replacen('{', r#"{ "version": 10,"#, 1);
+        std::fs::write(dir.path().join(MANIFEST), &v10).unwrap();
+        let mut run = Workspace::open(dir.path()).unwrap();
+        assert_eq!((run.manifest.version, run.manifest.reference_docs.is_empty(), run.is_read_only()), (MANIFEST_VERSION, true, false));
+        run.save().unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join(MANIFEST)).unwrap()).unwrap();
+        assert!(saved.get("reference_docs").is_none(), "nothing set, nothing written");
+        let docs = vec![ReferenceDoc { path: "../CODE_MAP.md".into(), about: "the code map".into() }];
+        Workspace::open(dir.path()).unwrap().set_person(|m| m.reference_docs = docs.clone()).unwrap();
+        run.manifest.note = "Building".into();
+        run.save().unwrap();
+        assert_eq!(Workspace::open(dir.path()).unwrap().manifest.reference_docs, docs);
+        let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(saved["reference_docs"], serde_json::json!([{"path": "../CODE_MAP.md", "about": "the code map"}]));
     }
 
     #[test]

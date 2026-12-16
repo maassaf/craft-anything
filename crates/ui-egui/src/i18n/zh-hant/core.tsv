@@ -244,6 +244,7 @@ Choose a function, string or section to see it here.	選取函式、字串或區
 Choose an AI's job	選擇 AI 的職責
 Choose the folder Ghidra is installed in.	選擇 Ghidra 的安裝資料夾。
 Choose what the builder's questions get	選擇如何處理建置助手的問題
+Choose a project's reference docs	選擇專案的參考文件
 Choose what to recreate, say what you want, then press Start.	選擇要重現的對象，描述你的需求，然後點選開始。
 Choose…	選擇…
 Classes	類別

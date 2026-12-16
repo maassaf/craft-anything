@@ -119,6 +119,7 @@ Choose a function, string or section to see it here.	関数、文字列、セク
 Choose an AI's job	AI の役割を選ぶ
 Choose the folder Ghidra is installed in.	Ghidra がインストールされているフォルダを選んでください。
 Choose what the builder's questions get	ビルダーの質問への回答方法を選ぶ
+Choose a project's reference docs	プロジェクトの参照ドキュメントを選ぶ
 Choose what to recreate, say what you want, then press Start.	何を再現するか選び、欲しいものを伝えて開始を押してください。
 Choose…	選択…
 Classes	クラス

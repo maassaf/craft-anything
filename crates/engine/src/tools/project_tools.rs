@@ -4,7 +4,7 @@
 
 use crate::inbox::{Answer, Inbox, RequestKind};
 use crate::tool::{Ctx, Effects, Requires, ToolOutput, ToolSpec, Toolset, parse_params, schema_of};
-use crate::workspace::{ACTION_KINDS, ActionKind, Approval, ProjectUsage, USAGE_FILE, Workspace};
+use crate::workspace::{ACTION_KINDS, ActionKind, Approval, ProjectUsage, REFERENCE_DOC_CHARS, REFERENCE_DOCS_MAX, ReferenceDoc, USAGE_FILE, Workspace};
 use crate::{ai_requests, feed, journal};
 use craft_anything_evidence::{ErrorCode, ToolError};
 use craft_anything_platform::sync::Mutex;
@@ -157,6 +157,17 @@ pub fn specs() -> Vec<ToolSpec> {
             requires: Requires::Nothing,
             input_schema: schema_of::<QuestionsParams>,
             run: project_questions_set,
+        },
+        ToolSpec {
+            id: "project_reference_docs_set",
+            title: "Choose a project's reference docs",
+            summary: "Set the files every builder run of a project is told to read first (a code map, a roadmap), each with a path (relative to the project folder, or absolute) and what it's for; an empty list clears them. With no `docs`, says which are set and whether each is there. Up to 12, each path and note at most 300 characters. Takes effect from the next run, also from the CLI and over MCP. Only the person changes these: an agent's call is refused.",
+            beginner: "Chooses the notes the builder reads before it starts each time.",
+            toolset: Toolset::Projects,
+            effects: Effects::WRITES_FILESYSTEM,
+            requires: Requires::Nothing,
+            input_schema: schema_of::<ReferenceDocsParams>,
+            run: project_reference_docs_set,
         },
         ToolSpec {
             id: "project_approvals_set",
@@ -666,6 +677,44 @@ fn project_questions_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     })))
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceDocsParams {
+    /// The project's folder.
+    pub project: PathBuf,
+    /// The whole list, replacing the one set now (`[]` clears it); none just reads it.
+    #[serde(default)]
+    pub docs: Option<Vec<ReferenceDoc>>,
+}
+
+fn project_reference_docs_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    let p: ReferenceDocsParams = parse_params(params)?;
+    let mut ws = open(&p.project)?;
+    if let Some(docs) = p.docs {
+        if matches!(ctx.caller, crate::Caller::Mcp | crate::Caller::Agent) {
+            return Err(ToolError::new(ErrorCode::NoPermission, "An agent can't change a project's reference docs.")
+                .with_remediation("Ask the person to set them in the app or with the CLI (project_reference_docs_set)."));
+        }
+        let docs: Vec<ReferenceDoc> = docs
+            .into_iter()
+            .map(|d| ReferenceDoc { path: d.path.trim().to_string(), about: d.about.trim().to_string() })
+            .filter(|d| !d.path.is_empty())
+            .collect();
+        if docs.len() > REFERENCE_DOCS_MAX {
+            return Err(ToolError::invalid(format!("That's {} reference docs; a project keeps at most {REFERENCE_DOCS_MAX}.", docs.len()))
+                .with_remediation("Keep the few files a builder should read first, such as a code map and a roadmap."));
+        }
+        if let Some(long) = docs.iter().find(|d| d.path.chars().count() > REFERENCE_DOC_CHARS || d.about.chars().count() > REFERENCE_DOC_CHARS) {
+            return Err(ToolError::invalid(format!("The reference doc {:?} has a path or note over {REFERENCE_DOC_CHARS} characters.", long.path))
+                .with_remediation("Shorten it: the list goes into every run's first prompt."));
+        }
+        ws.set_person(|m| m.reference_docs = docs)?;
+    }
+    let docs: Vec<Value> =
+        ws.manifest.reference_docs.iter().map(|d| json!({"path": d.path, "about": d.about, "found": ws.root.join(&d.path).is_file()})).collect();
+    Ok(ToolOutput::Value(json!({"project": ws.root, "reference_docs": docs})))
+}
+
 /// What one kind of a project's builder actions should get.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1005,6 +1054,35 @@ mod tests {
         );
         let err = e.call("project_build_finish", json!({"project": d.path().join("nope")}), CallOptions::new(Caller::Cli)).unwrap_err();
         assert!(err.message.contains("isn't a project folder"), "{err:?}");
+    }
+
+    /// #2185: the person sets a project's reference docs; an agent can read them but not change
+    /// them, and a list too long for every run's prompt is refused with nothing changed.
+    #[test]
+    fn only_the_person_sets_a_projects_reference_docs() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("CODE_MAP.md"), "map").unwrap();
+        let ws = Workspace::create(d.path(), "Flint", "A game", TargetRef::None).unwrap();
+        let e = Engine::new(crate::testing::session());
+        let set = |caller, docs: Value| e.call("project_reference_docs_set", json!({"project": ws.root, "docs": docs}), CallOptions::new(caller));
+        let docs = json!([{"path": " ../CODE_MAP.md ", "about": "where each part of the code is"}, {"path": "../ROADMAP.md"}, {"path": "  "}]);
+        let r = set(Caller::Cli, docs).unwrap().to_json();
+        assert_eq!(r["result"]["reference_docs"][0], json!({"path": "../CODE_MAP.md", "about": "where each part of the code is", "found": true}), "{r}");
+        assert_eq!(r["result"]["reference_docs"][1]["found"], false, "{r}");
+        assert_eq!(r["result"]["reference_docs"].as_array().map(Vec::len), Some(2), "a blank path is dropped");
+        let kept = Workspace::open(&ws.root).unwrap().manifest.reference_docs;
+        for caller in [Caller::Agent, Caller::Mcp] {
+            let err = set(caller, json!([])).unwrap_err();
+            assert_eq!(err.code, ErrorCode::NoPermission, "{err:?}");
+        }
+        let read = e.call("project_reference_docs_set", json!({"project": ws.root}), CallOptions::new(Caller::Mcp)).unwrap().to_json();
+        assert_eq!(read["result"]["reference_docs"].as_array().map(Vec::len), Some(2), "an agent may read them: {read}");
+        let too_many: Vec<Value> = (0..=REFERENCE_DOCS_MAX).map(|i| json!({"path": format!("doc{i}.md")})).collect();
+        assert!(set(Caller::Cli, Value::Array(too_many)).unwrap_err().message.contains("at most"));
+        assert!(set(Caller::Cli, json!([{"path": "x".repeat(REFERENCE_DOC_CHARS + 1)}])).is_err());
+        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.reference_docs, kept, "a refused call changes nothing");
+        set(Caller::Ui, json!([])).unwrap();
+        assert!(Workspace::open(&ws.root).unwrap().manifest.reference_docs.is_empty(), "an empty list clears them");
     }
 
     #[test]
