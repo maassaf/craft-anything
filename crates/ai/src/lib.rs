@@ -91,6 +91,42 @@ fn verify_remote_agent_with(ssh: &Path, host: &str, program: &str, cancel: &Canc
     remote_check_outcome(host, program, process.run())
 }
 
+/// How long a program chosen for Grok Build has to print its version (#2463).
+const GROK_CHECK_WAIT: Duration = Duration::from_secs(15);
+
+/// Check that the program chosen for a Grok Build backend on this computer is Grok Build before
+/// it is saved (#2463): another product's command-line tool can have the same name (`agent`).
+/// Its `--version` has to succeed and name Grok. Any other agent, an agent on another computer
+/// (checked over ssh instead), or no chosen program is not checked here.
+fn verify_grok_program(entry: &BackendEntry, cancel: &CancelToken) -> Result<(), ToolError> {
+    let local = entry.config.ssh_host.as_deref().is_none_or(|h| h.trim().is_empty());
+    let chosen = entry.options.command.as_deref().is_some_and(|c| !c.trim().is_empty());
+    if entry.config.kind != BackendKind::AgentCli || entry.config.model != "grok" || !local || !chosen {
+        return Ok(());
+    }
+    let program = cli_agents::program_of(&entry.config, &entry.options)?;
+    let stop = cancel.clone();
+    let out = craft_anything_platform::process::Process::new(&program)
+        .arg("--version")
+        .timeout(GROK_CHECK_WAIT)
+        .stdout_cap(64 * 1024)
+        .stderr_cap(64 * 1024)
+        .cancel_when(move || stop.is_cancelled())
+        .run();
+    let refuse = |why: String| {
+        ToolError::invalid(format!("{program} isn't Grok Build: {why}"))
+            .with_remediation("Pick the `grok` program Grok Build installed (usually in ~/.grok/bin), or clear the program to use the usual one.")
+    };
+    match out {
+        // shortcut: "grok" anywhere in the version text, as its exact wording isn't pinned; tighten if another tool's version names Grok.
+        Ok(o) if o.success && format!("{}\n{}", o.stdout_text(), o.stderr_text()).to_lowercase().contains("grok") => Ok(()),
+        Ok(o) if o.success => Err(refuse("its `--version` doesn't name Grok Build, so it may be another product's program.".into())),
+        Ok(o) => Err(refuse(o.code.map_or_else(|| "`--version` was stopped by the system.".into(), |c| format!("`--version` exited with code {c}.")))),
+        Err(e) if e.code == ErrorCode::Cancelled => Err(e),
+        Err(e) => Err(refuse(format!("`--version` didn't run: {}", e.message))),
+    }
+}
+
 /// The error a person can act on for a diagnosed ssh failure.
 fn ssh_failure(failure: crate::ssh::SshFailure) -> ToolError {
     ToolError::new(ErrorCode::EngineMissing, failure.what).with_remediation(failure.fix)
@@ -901,6 +937,7 @@ impl AiHub {
             }
             check(host, &program, cancel)?;
         }
+        verify_grok_program(&entry, cancel)?;
         // A Connect job cancelled during the check leaves nothing behind. After this, the save is
         // completed even if the job is cancelled meanwhile: a key and its configuration go
         // together, never one without the other.
@@ -956,6 +993,7 @@ impl AiHub {
                 .with_remediation("Pick the agent's command-line program instead, such as `agy`, or clear the program to use the usual one."));
         }
         b.options.command = command.map(str::to_string);
+        verify_grok_program(b, &CancelToken::default())?;
         self.save_config(&cfg)?;
         Ok(true)
     }

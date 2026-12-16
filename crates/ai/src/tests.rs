@@ -811,6 +811,37 @@ fn an_app_bundle_is_refused_as_an_agents_program() {
     assert_eq!(program(&h).as_deref(), Some("agy"));
 }
 
+/// #2463: a program chosen for Grok Build is saved only when its `--version` runs and names Grok,
+/// whether it's set later or passed when the backend is added.
+#[cfg(unix)]
+#[test]
+fn only_a_program_that_names_grok_is_saved_for_grok_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, d) = hub();
+    let script = |name: &str, body: &str| {
+        let p = d.path().join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    };
+    let (other, failing, grok) = (script("agent", "echo 2026.11.01-abc"), script("broken", "exit 2"), script("grok", "echo 'grok 1.0.77'"));
+    let entry = |command: &str| BackendEntry {
+        config: BackendConfig { name: "Grok".into(), kind: BackendKind::AgentCli, model: "grok".into(), base_url: None, ssh_host: None, enabled: true },
+        options: BackendOptions { command: Some(command.into()), ..Default::default() },
+    };
+    let program = |h: &AiHub| h.options().get("Grok").and_then(|o| o.command.clone());
+    for refused in [other.as_str(), failing.as_str()] {
+        let err = h.add_backend_with(entry(refused), None).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadInput, "{err:?}");
+        assert!(!h.options().contains_key("Grok"), "nothing is added for {refused}");
+    }
+    h.add_backend_with(entry(&grok), None).unwrap();
+    for refused in [other.as_str(), failing.as_str()] {
+        assert!(h.set_command("Grok", Some(refused)).is_err(), "{refused}");
+        assert_eq!(program(&h).as_deref(), Some(grok.as_str()), "the saved program stays");
+    }
+}
+
 /// Two stand-in agents (one on, one off) that write a marker if run, plus an enabled API backend
 /// with no key: constructing that one would fail with "no API key" without doing any I/O.
 #[cfg(unix)]

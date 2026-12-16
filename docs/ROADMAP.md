@@ -1945,6 +1945,10 @@ Owner: open · Status: in progress
       questions (Codex, OpenCode and the other agents that can't be held to reading), and which
       AIs can, instead of refusing only after it's sent (#1695)
       — claimed: justinjohn0306, branch bugfix/r2.2-just-ask-says-first
+- [x] A program chosen for Grok Build on this computer (set later, or passed when the AI is
+      added) is saved only when its `--version` runs and names Grok, so another product's tool
+      with the same name (`agent`) isn't saved as Grok Build (#2463)
+      — branch bugfix/r2.2-check-grok-build
 
 ### R2.4 Runtime study for apps and games (with consent)
 Owner: maintainers · Status: in progress
