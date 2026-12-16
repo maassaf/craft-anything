@@ -29,3 +29,5 @@ jobs:
     with:
       app-name: craft-anything
       app-dir: "Craft Anything"
+      install-relative-path: Programs/ArtCraft/Craft Anything
+      install-scope: perUser
