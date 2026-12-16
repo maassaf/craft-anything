@@ -25,7 +25,7 @@ we don't have); source reviewed · **New** = added since the audit, unit-tested 
 | Apple | 8 | 0 | 0 | 6 | synthetic Mach-O/plist only; runtime tools macOS-only, except `runtime_ui_read` and `runtime_ui_walkthrough_record`, which also read and drive Windows apps (UI Automation; tested against a WinForms window) |
 | Formats, firmware, database | 11 | 0 | 0 | 1 | |
 | Runtime (process capture, native calls/UI) | 0 | 0 | 0 | 5 | run foreign code; not executed in the audit |
-| Frida | 0 | 0 | 0 | 9 | Frida not installed; parts of session handling are simulated in source |
+| Frida | 0 | 0 | 0 | 9 | Sessions are live Frida consoles (attach, spawn paused, resume, reload, detach); spawn sessions run live against Frida 17.30.1 on Linux in an opt-in test that runs where Frida is installed |
 | Added since the audit | — | — | — | — | 16 new: `project_ai_requests_show`, `core_text_read`, `native_bytes_find`, `native_rust_binary_show`, `js_electron_fuses_show`, `formats_wasm_compare`, `packets_capture_show`, `packets_fields_show`, `engines_tshark_check`, `packets_inventory_show`, `native_objdump_run`, `native_rizin_command_run`, `native_gdb_session_begin`, `native_gdb_command_run`, `native_gdb_session_show`, `native_gdb_session_end` |
 
 ## Real-binary run (2026-10-21)

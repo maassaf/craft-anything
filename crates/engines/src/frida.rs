@@ -9,7 +9,7 @@
 //! the CLI as process arguments. It is never logged, returned, or placed in evidence.
 
 use craft_anything_evidence::{ErrorCode, ToolError};
-use craft_anything_platform::process::{Cancel, Output, Process};
+use craft_anything_platform::process::{Cancel, Output, Process, RunningProcess, StdinMode};
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -48,6 +48,12 @@ impl Selector {
     /// Build the device-selection CLI arguments. Returns an error if neither or both are set, or if
     /// a value fails validation.
     pub fn args(&self) -> Result<Vec<OsString>, ToolError> {
+        let v = self.tokens()?;
+        refuse_options_files(&v)?;
+        Ok(v)
+    }
+
+    fn tokens(&self) -> Result<Vec<OsString>, ToolError> {
         match (&self.device_id, &self.remote) {
             (Some(id), None) => {
                 validate_device_id(id)?;
@@ -246,8 +252,76 @@ impl Frida {
         args.push(OsStr::new("-l").into());
         args.push(script_file.as_os_str().to_owned());
         args.push(OsStr::new("-q").into());
+        refuse_options_files(&args)?;
         self.proc(&self.path, INSTALL).args(args).run()
     }
+}
+
+impl Frida {
+    /// Start Frida's console on the target and keep it running: a live session. Its stdin is a
+    /// pipe for console commands (`%reload`, `%resume`, expressions, `exit`), and every line it
+    /// prints goes to `on_line`. `script_file` is loaded at the start and again on `%reload`
+    /// (never on its own when the file changes). A spawned program stays paused until `%resume`,
+    /// and is ended when the console exits; an attached process is only detached. The wall
+    /// deadline set with [`Frida::timeout`] bounds the whole session. A cancel set on this handle
+    /// isn't used: the session outlives the call that starts it.
+    pub fn console(
+        &self,
+        selector: &Selector,
+        attach: &Attach,
+        script_file: &Path,
+        on_line: impl Fn(&str) + Send + Sync + Clone + 'static,
+    ) -> Result<RunningProcess, ToolError> {
+        let mut args = selector.args()?;
+        match attach {
+            Attach::Pid(pid) => {
+                args.push(OsStr::new("-p").into());
+                args.push(OsString::from(pid.to_string()));
+            }
+            Attach::Spawn { program, .. } => {
+                args.push(OsStr::new("-f").into());
+                args.push(program.as_os_str().to_owned());
+                args.push(OsStr::new("--pause").into());
+                args.push(OsStr::new("--kill-on-exit").into());
+            }
+        }
+        args.push(OsStr::new("-l").into());
+        args.push(script_file.as_os_str().to_owned());
+        args.push(OsStr::new("--no-auto-reload").into());
+        // The program's own arguments go after "--", so one that starts with "-" isn't read as
+        // Frida's.
+        if let Attach::Spawn { argv, .. } = attach {
+            args.push(OsStr::new("--").into());
+            args.extend(argv.iter().map(OsString::from));
+        }
+        refuse_options_files(&args)?;
+        Process::new(&self.path)
+            .args(args)
+            .stdin(StdinMode::Piped)
+            .timeout(self.wall)
+            .stdout_cap(256 * 1024)
+            .stderr_cap(256 * 1024)
+            .on_stdout_line(on_line.clone())
+            .on_stderr_line(on_line)
+            .label("frida")
+            .remediation(INSTALL)
+            .spawn()
+    }
+}
+
+/// Whether `arg` makes Frida read a file of its own options: it looks for these anywhere in its
+/// arguments, even after "--" and in place of an option's value.
+pub fn reads_options_file(arg: &OsStr) -> bool {
+    arg == "-O" || arg == "--options-file" || arg.to_str().is_some_and(|a| a.starts_with("--options-file="))
+}
+
+/// Refuse arguments that would make Frida read a file of options. The value isn't named, since it
+/// can be a token.
+fn refuse_options_files(args: &[OsString]) -> Result<(), ToolError> {
+    if args.iter().any(|a| reads_options_file(a)) {
+        return Err(ToolError::invalid("an argument would make Frida read a file of options (-O or --options-file), so Frida wasn't started"));
+    }
+    Ok(())
 }
 
 /// How a script run attaches to its target.
