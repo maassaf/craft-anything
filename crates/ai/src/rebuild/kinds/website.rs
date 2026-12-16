@@ -1123,4 +1123,39 @@ mod tests {
         std::fs::write(d.path().join("package.json"), "{}").unwrap();
         assert_eq!(site_dir(d.path()), None, "a page beside a manifest is not a built site");
     }
+
+    /// #2727: `WebVisualCheck` picks up a new `engines.tools.chromium` written to config.toml by
+    /// the builder's MCP process, without restarting the app or network/browser access.
+    #[test]
+    fn web_visual_check_uses_chromium_changed_by_external_settings_set() {
+        use craft_anything_engine::{CallOptions, Caller, Engine, Session, Settings};
+        let cfg = tempfile::tempdir().unwrap();
+        let mut s = Session::isolated(cfg.path());
+        s.settings.engines.only_configured = true;
+        s.settings.engines.tools.chromium = Some("/nowhere/old-chromium".into());
+        s.settings.save_to(&s.settings_path()).unwrap();
+        s.refresh_settings_stamp();
+        let app = Engine::shared(s, Vec::new());
+        let run = app.for_a_run(|| Session::isolated(cfg.path()));
+
+        let proj = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(proj.path(), "Site", "Clone it", TargetRef::Website { url: "https://example.test/".into() }).unwrap();
+        std::fs::create_dir_all(ws.app_dir()).unwrap();
+        std::fs::write(ws.app_dir().join("index.html"), "<!doctype html><p>Hi</p>").unwrap();
+        let mut worker = crate::rebuild::tests::check_worker(&ws, false);
+        worker.engine = run;
+
+        // Separate MCP process updates chromium path on disk.
+        let mut mcp_session = Session::isolated(cfg.path());
+        mcp_session.settings = Settings::load_from(&mcp_session.settings_path());
+        mcp_session.refresh_settings_stamp();
+        Engine::new(mcp_session)
+            .call("settings_set", json!({"key": "engines.tools.chromium", "value": "/nowhere/new-chromium-browser"}), CallOptions::new(Caller::Mcp))
+            .unwrap();
+
+        let err = worker.run_checks(&ws, &WebsiteKind, 1).unwrap_err();
+        assert_eq!(err.code, ErrorCode::EngineMissing);
+        assert!(err.message.contains("new-chromium-browser"), "{}", err.message);
+        assert!(!err.message.contains("old-chromium"), "{}", err.message);
+    }
 }

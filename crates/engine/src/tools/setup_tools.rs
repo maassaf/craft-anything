@@ -218,9 +218,10 @@ pub struct RemovePluginParams {
 }
 
 fn save_settings(ctx: &mut Ctx<'_>, next: Settings) -> Result<String, ToolError> {
-    let path = ctx.session.config_dir().join("config.toml");
+    let path = ctx.session.settings_path();
     next.save_to(&path)?;
     ctx.session.settings = next;
+    ctx.session.refresh_settings_stamp();
     Ok(path.display().to_string())
 }
 
@@ -584,11 +585,11 @@ fn engines_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
     if id == "ghidra" {
         // The session's own file, as every other settings change here: an isolated session must
         // never write the person's real config.toml.
-        let config = ctx.session.config_dir().join("config.toml");
-        let s = &mut ctx.session.settings;
-        if s.ghidra_folder_selects_other(&path) {
-            s.engines.ghidra.install_dir = None;
-            s.save_to(&config)?;
+        let config = ctx.session.settings_path();
+        if ctx.session.settings.ghidra_folder_selects_other(&path) {
+            ctx.session.settings.engines.ghidra.install_dir = None;
+            ctx.session.settings.save_to(&config)?;
+            ctx.session.refresh_settings_stamp();
         }
     }
     Ok(ToolOutput::Value(json!({"installed": id, "path": path.display().to_string()})))
@@ -607,6 +608,16 @@ fn settings_show(ctx: &mut Ctx<'_>, _params: Value) -> Result<ToolOutput, ToolEr
     Ok(ToolOutput::Value(json!({"path": ctx.session.config_dir().join("config.toml").display().to_string(), "settings": settings})))
 }
 
+/// Serialized `Settings` with every `#[serde(skip_serializing_if = "Option::is_none")]` field set
+/// to `Some(..)`, so schema-declared fields are present even when unset in `settings` while opaque
+/// tables (`ai`) keep only the keys `settings` already has. Any new skip-if-none optional field on
+/// `Settings` (or its nested structs) must be populated here so `with_setting` recognizes it.
+fn settings_schema_probe(settings: &Settings) -> Result<Value, ToolError> {
+    let mut probe = settings.clone();
+    probe.ui_scale = Some(1.0);
+    serde_json::to_value(&probe).map_err(|e| ToolError::internal(e.to_string()))
+}
+
 /// `settings` with `key` (dotted) set to `value`, checked by reading the result back as
 /// settings. Only keys that exist can be set; `version` belongs to the file format.
 pub fn with_setting(settings: &Settings, key: &str, value: Value) -> Result<Settings, ToolError> {
@@ -616,19 +627,30 @@ pub fn with_setting(settings: &Settings, key: &str, value: Value) -> Result<Sett
     }
     let mut doc = serde_json::to_value(settings).map_err(|e| ToolError::internal(e.to_string()))?;
     let mut pointer = String::new();
+    let mut insert_in: Option<String> = None;
     for (i, part) in parts.iter().enumerate() {
         let Some(obj) = doc.pointer(&pointer).and_then(Value::as_object) else {
             return Err(ToolError::invalid(format!("{} has no settings inside it.", parts.get(..i).unwrap_or_default().join("."))));
         };
+        let next_pointer = format!("{pointer}/{}", part.replace('~', "~0").replace('/', "~1"));
         if !obj.contains_key(*part) {
-            let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
-            keys.sort_unstable();
-            return Err(ToolError::invalid(format!("There's no setting {key:?}.")).with_remediation(format!("Keys here: {}.", keys.join(", "))));
+            let is_last = i + 1 == parts.len();
+            if !is_last || settings_schema_probe(settings)?.pointer(&next_pointer).is_none() {
+                let mut keys: Vec<String> = obj.keys().cloned().collect();
+                keys.sort_unstable();
+                return Err(ToolError::invalid(format!("There's no setting {key:?}.")).with_remediation(format!("Keys here: {}.", keys.join(", "))));
+            }
+            insert_in = Some(pointer);
         }
-        pointer.push('/');
-        pointer.push_str(&part.replace('~', "~0").replace('/', "~1"));
+        pointer = next_pointer;
     }
-    if let Some(slot) = doc.pointer_mut(&pointer) {
+    if let Some(parent_pointer) = insert_in {
+        if let Some((last, _)) = parts.split_last()
+            && let Some(parent) = doc.pointer_mut(&parent_pointer).and_then(Value::as_object_mut)
+        {
+            parent.insert((*last).to_string(), value);
+        }
+    } else if let Some(slot) = doc.pointer_mut(&pointer) {
         *slot = value;
     }
     let mut next: Settings = serde_json::from_value(doc)
@@ -641,10 +663,12 @@ pub fn with_setting(settings: &Settings, key: &str, value: Value) -> Result<Sett
 
 fn settings_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: SetParams = parse_params(params)?;
-    let next = with_setting(&ctx.session.settings, &p.key, p.value)?;
-    let path = ctx.session.config_dir().join("config.toml");
+    let path = ctx.session.settings_path();
+    let base = crate::settings::read_for_merge_save(&path, &ctx.session.settings)?;
+    let base = ctx.session.with_runtime_flags(base);
+    let next = with_setting(&base, &p.key, p.value)?;
     next.save_to(&path)?;
-    ctx.session.settings = next;
+    ctx.session.publish_saved_settings(next);
     Ok(ToolOutput::Value(json!({"set": p.key, "path": path.display().to_string()})))
 }
 
@@ -665,6 +689,52 @@ mod tests {
         assert!(with_setting(&s, "version", json!(9)).is_err());
         assert!(with_setting(&s, "auto_mode.inner", json!(1)).is_err());
         assert!(with_setting(&s, "", json!(1)).is_err());
+    }
+
+    #[test]
+    fn with_setting_accepts_omitted_optional_fields_and_rejects_unknown_keys() {
+        let s = Settings::default();
+        assert_eq!(s.ui_scale, None);
+        assert_eq!(with_setting(&s, "ui_scale", json!(1.7)).unwrap().ui_scale, Some(1.7));
+        assert_eq!(with_setting(&s, "ui_scale", json!(null)).unwrap().ui_scale, None);
+        let mut with_zoom = s.clone();
+        with_zoom.ui_scale = Some(1.5);
+        assert_eq!(with_setting(&with_zoom, "ui_scale", json!(null)).unwrap().ui_scale, None);
+        let bad_type = with_setting(&s, "ui_scale", json!("big")).unwrap_err();
+        assert!(bad_type.message.contains("doesn't fit ui_scale"), "{bad_type:?}");
+        let unknown = with_setting(&s, "ui_scael", json!(1.7)).unwrap_err();
+        assert!(unknown.message.contains("There's no setting"), "{unknown:?}");
+        assert!(unknown.remediation.unwrap_or_default().contains("Keys here:"));
+
+        let opaque_typo = with_setting(&s, "ai.fallback_chian", json!(["Local"])).unwrap_err();
+        assert!(opaque_typo.message.contains("There's no setting"), "{opaque_typo:?}");
+        assert!(opaque_typo.remediation.unwrap_or_default().contains("Keys here:"));
+
+        let mut with_ai = s.clone();
+        with_ai.ai.insert("fallback_chain".into(), toml::Value::Array(vec![toml::Value::String("Local".into())]));
+        let updated = with_setting(&with_ai, "ai.fallback_chain", json!(["Cloud", "Local"])).unwrap();
+        assert_eq!(updated.ai.get("fallback_chain"), Some(&toml::Value::Array(vec![toml::Value::String("Cloud".into()), toml::Value::String("Local".into())])));
+        let ai_typo = with_setting(&with_ai, "ai.fallback_chian", json!(["Local"])).unwrap_err();
+        assert!(ai_typo.message.contains("There's no setting"), "{ai_typo:?}");
+        assert!(ai_typo.remediation.unwrap_or_default().contains("fallback_chain"));
+    }
+
+    #[test]
+    fn settings_set_accepts_ui_scale_omitted_on_disk_with_pending_ui_zoom() {
+        let mut s = crate::testing::session();
+        let path = s.settings_path();
+        s.settings.save_to(&path).unwrap();
+        s.refresh_settings_stamp();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("ui_scale"));
+
+        let base = s.settings.clone();
+        let mut edited = base.clone();
+        edited.ui_scale = Some(1.5);
+        s.record_ui_edits(&base, &edited);
+
+        let e = Engine::new(s);
+        e.call("settings_set", json!({"key": "ui_scale", "value": 1.7}), CallOptions::new(Caller::Cli)).unwrap();
+        assert_eq!(Settings::load_from(&path).ui_scale, Some(1.7));
     }
 
     /// R5.2: the renderer is chosen without the app, by the word the app's start reads; a word the

@@ -147,7 +147,10 @@ mod tests {
             assert_eq!(config.get("Other"), Some(&other));
             assert_eq!(config.roles.get("builder").map(String::as_str), Some("Other"));
             assert!(config.get("OpenCode").unwrap().options.cli_model.is_none());
-            assert_eq!(hub.engine.session().settings, saved);
+            // `engines.only_configured` is a runtime flag (not saved): the session keeps it across the save.
+            let mut expected = saved;
+            expected.engines.only_configured = hub.engine.session().settings.engines.only_configured;
+            assert_eq!(hub.engine.session().settings, expected);
         }
     }
 

@@ -293,6 +293,9 @@ impl Worker {
     /// program runs watching [`CheckStop`]. Each check is said before it runs, as its own step, so
     /// a stall names the check it is in.
     pub(super) fn run_checks_within(&self, ws: &Workspace, kind: &dyn TargetKind, round: u32, limit: Option<Duration>) -> Result<Vec<CheckResult>, ToolError> {
+        // Pick up settings written on disk (e.g. by the builder's MCP process via `settings_set`)
+        // before checks read them directly or through tools (#2727).
+        self.engine.reload_settings_if_changed();
         let until = limit.map(|l| Instant::now() + l);
         // The check reads a stand-in backend from the start of its recording, whatever the builder
         // wrote to it before, and says how many writes it refused, since those changed nothing.
