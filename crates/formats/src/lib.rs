@@ -65,6 +65,7 @@ pub mod unreal_iostore;
 pub mod unreal_pak;
 pub mod unreal_sound;
 pub mod unreal_texture;
+pub mod unreal_zen;
 pub mod verify;
 pub mod wasm;
 pub mod zip;

@@ -44,7 +44,7 @@ fn game_unreal_sound_export(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutp
     let p: UnrealSoundParams = parse_params(params)?;
     unpack_permission(p.permission)?;
     new_output(&p.output)?;
-    let UnrealExport { mut source, shown_name, names, export, data } = unreal_export(ctx, &p.path, p.file.as_deref(), "SoundWave", "sound")?;
+    let UnrealExport { mut source, shown_name, names, export, data, .. } = unreal_export(ctx, &p.path, p.file.as_deref(), "SoundWave", "sound")?;
     let cancel = ctx.cancel.clone();
     let ubulk = source.part("ubulk", &cancel)?;
     let sound = unreal_sound::sound(&data, &names, ubulk.as_deref()).map_err(|e| format_err(e, "an Unreal sound"))?;

@@ -951,3 +951,180 @@ fn il2cpp_metadata_39(s: &Il2cppSample) -> Vec<u8> {
 pub fn unity_crunched_512(dxt5: bool) -> &'static [u8] {
     if dxt5 { include_bytes!("../fixtures/unity_crunch/dxt5.crn") } else { include_bytes!("../fixtures/unity_crunch/dxt1.crn") }
 }
+
+/// An Unreal 5 zen package (the chunk an IoStore container keeps for a .uasset), unversioned,
+/// named /Game/<name>, with these exports' data. The bundle serializes them last to first; in the
+/// modern layout their data is stored first to last and found by its recorded serial offset.
+/// `modern`: the summary has seven offsets and a bulk-data map (Unreal 5.3 on); otherwise five
+/// offsets and no map (Unreal 5.0–5.2). `bulk`: the map's (offset, size, flags).
+pub fn unreal_zen_package(name: &str, exports: &[(&str, Vec<u8>)], modern: bool, bulk: &[(u64, u64, u32)]) -> Vec<u8> {
+    let mut names = vec![format!("/Game/{name}")];
+    names.extend(exports.iter().map(|e| e.0.to_string()));
+    let mut batch = (names.len() as u32).to_le_bytes().to_vec();
+    let strings: usize = names.iter().map(String::len).sum();
+    batch.extend_from_slice(&(strings as u32).to_le_bytes());
+    batch.extend_from_slice(&0xC164_0000u64.to_le_bytes());
+    batch.extend(std::iter::repeat_n(0u8, names.len() * 8));
+    for n in &names {
+        batch.extend_from_slice(&(n.len() as u16).to_be_bytes());
+    }
+    for n in &names {
+        batch.extend_from_slice(n.as_bytes());
+    }
+    let mut map = Vec::new();
+    if modern {
+        map.extend_from_slice(&((bulk.len() * 32) as i64).to_le_bytes());
+        for (offset, size, flags) in bulk {
+            map.extend_from_slice(&offset.to_le_bytes());
+            map.extend_from_slice(&(-1i64).to_le_bytes());
+            map.extend_from_slice(&size.to_le_bytes());
+            map.extend_from_slice(&flags.to_le_bytes());
+            map.extend_from_slice(&[0; 4]);
+        }
+    }
+    let k = if modern { 7 } else { 5 };
+    let summary = 24 + 4 * k;
+    let hashes = summary + batch.len() + map.len();
+    let export_map = hashes;
+    let entries = export_map + exports.len() * 72;
+    let end = entries + exports.len() * 16;
+    let mut p = Vec::new();
+    for v in [0u32, end as u32, 0, 0, 0x8000_2000, 0] {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    for o in [hashes, hashes, export_map, entries, end, end, end].iter().take(k) {
+        p.extend_from_slice(&(*o as i32).to_le_bytes());
+    }
+    p.extend(batch);
+    p.extend(map);
+    let mut offset = 0u64;
+    let offsets: Vec<u64> = exports
+        .iter()
+        .map(|(_, d)| {
+            let o = offset;
+            offset += d.len() as u64;
+            o
+        })
+        .collect();
+    for (i, (_, data)) in exports.iter().enumerate() {
+        p.extend_from_slice(&(if modern { offsets[i] } else { 0 }).to_le_bytes());
+        p.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        p.extend_from_slice(&((i + 1) as u32).to_le_bytes());
+        p.extend_from_slice(&[0; 52]);
+    }
+    for i in 0..exports.len() as u32 {
+        p.extend_from_slice(&i.to_le_bytes());
+        p.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for i in (0..exports.len() as u32).rev() {
+        p.extend_from_slice(&i.to_le_bytes());
+        p.extend_from_slice(&1u32.to_le_bytes());
+    }
+    assert_eq!(p.len(), end);
+    if modern {
+        exports.iter().for_each(|(_, data)| p.extend_from_slice(data));
+    } else {
+        exports.iter().rev().for_each(|(_, data)| p.extend_from_slice(data));
+    }
+    p
+}
+
+/// A Texture2D export as an Unreal 5 game cooks it: an unversioned property header and values,
+/// then its platform data, whose mips are written without a cooked flag. The first mip is in
+/// the package's .ubulk at offset 0 when `ubulk` gives its (width, height, length); the last is
+/// inline.
+pub fn unreal_zen_texture(pixel_format: &str, width: i32, height: i32, pixels: &[u8], ubulk: Option<(i32, i32, i32)>) -> Vec<u8> {
+    let i32s = |v: &mut Vec<u8>, xs: &[i32]| xs.iter().for_each(|x| v.extend_from_slice(&x.to_le_bytes()));
+    // A property header (three present, none zero) and their values, as the game's own layout has them.
+    let mut d = vec![0x03, 0x07, 9, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0];
+    i32s(&mut d, &[0]); // no guid
+    d.extend_from_slice(&[1, 0, 1, 0]); // strip flags
+    i32s(&mut d, &[1]); // cooked
+    i32s(&mut d, &[3, 0]); // the pixel format's name
+    d.extend_from_slice(&0i64.to_le_bytes()); // skip offset
+    let (full_w, full_h) = ubulk.map_or((width, height), |b| (b.0, b.1));
+    i32s(&mut d, &[full_w, full_h, 1]);
+    d.extend_from_slice(&((pixel_format.len() + 1) as i32).to_le_bytes());
+    d.extend_from_slice(pixel_format.as_bytes());
+    d.push(0);
+    i32s(&mut d, &[0, 1 + i32::from(ubulk.is_some())]);
+    if let Some((w, h, len)) = ubulk {
+        i32s(&mut d, &[0x10501, len, len]);
+        d.extend_from_slice(&0i64.to_le_bytes());
+        i32s(&mut d, &[w, h, 1]);
+    }
+    i32s(&mut d, &[0x40, pixels.len() as i32, pixels.len() as i32]);
+    d.extend_from_slice(&0i64.to_le_bytes());
+    d.extend_from_slice(pixels);
+    i32s(&mut d, &[width, height, 1]);
+    i32s(&mut d, &[0]); // not virtual
+    d
+}
+
+/// An IoStore container (version 8, 64 KiB blocks, one partition) holding these files under
+/// ../../../Game/Content/, one chunk each: (.utoc, .ucas). `zlib`: every block is zlib-compressed;
+/// otherwise stored.
+pub fn unreal_iostore(files: &[(&str, Vec<u8>)], zlib: bool) -> (Vec<u8>, Vec<u8>) {
+    const NONE: u32 = u32::MAX;
+    const BLOCK: usize = 65_536;
+    let mut ucas = Vec::new();
+    let mut blocks = Vec::new();
+    let mut chunks = Vec::new();
+    let mut at = 0u64;
+    for (_, data) in files {
+        chunks.push((at, data.len() as u64));
+        for piece in data.chunks(BLOCK) {
+            let stored = if zlib { miniz_oxide::deflate::compress_to_vec_zlib(piece, 6) } else { piece.to_vec() };
+            blocks.push((ucas.len() as u64, stored.len() as u32, piece.len() as u32, u8::from(zlib)));
+            ucas.extend(stored);
+        }
+        at += (data.len().div_ceil(BLOCK).max(1) * BLOCK) as u64;
+        if data.is_empty() {
+            blocks.push((ucas.len() as u64, 0, 0, 0));
+        }
+    }
+    let u32s = |v: &mut Vec<u8>, xs: &[u32]| xs.iter().for_each(|x| v.extend_from_slice(&x.to_le_bytes()));
+    let mut dir = fstring("../../../");
+    dir.extend_from_slice(&3i32.to_le_bytes());
+    u32s(&mut dir, &[NONE, 1, NONE, NONE]);
+    u32s(&mut dir, &[0, 2, NONE, NONE]);
+    u32s(&mut dir, &[1, NONE, NONE, if files.is_empty() { NONE } else { 0 }]);
+    dir.extend_from_slice(&(files.len() as i32).to_le_bytes());
+    for i in 0..files.len() as u32 {
+        u32s(&mut dir, &[i + 2, if i + 1 < files.len() as u32 { i + 1 } else { NONE }, i]);
+    }
+    dir.extend_from_slice(&((files.len() + 2) as i32).to_le_bytes());
+    for s in ["Game", "Content"].into_iter().chain(files.iter().map(|f| f.0)) {
+        dir.extend(fstring(s));
+    }
+    let mut t = b"-==--==--==--==-".to_vec();
+    t.push(8);
+    t.extend_from_slice(&[0; 3]);
+    for v in [144u32, files.len() as u32, blocks.len() as u32, 12, 1, 32, BLOCK as u32, dir.len() as u32, 1] {
+        t.extend_from_slice(&v.to_le_bytes());
+    }
+    t.extend_from_slice(&7u64.to_le_bytes());
+    t.extend_from_slice(&[0; 16]);
+    t.push(if zlib { 9 } else { 8 });
+    t.extend_from_slice(&[0; 3]);
+    t.extend_from_slice(&0u32.to_le_bytes());
+    t.extend_from_slice(&u64::MAX.to_le_bytes());
+    t.extend_from_slice(&0u32.to_le_bytes());
+    t.extend_from_slice(&[0; 44]);
+    t.extend(std::iter::repeat_n(0u8, files.len() * 12));
+    for (o, l) in &chunks {
+        t.extend_from_slice(&o.to_be_bytes()[3..]);
+        t.extend_from_slice(&l.to_be_bytes()[3..]);
+    }
+    for (off, comp, unc, method) in &blocks {
+        t.extend_from_slice(&off.to_le_bytes()[..5]);
+        t.extend_from_slice(&comp.to_le_bytes()[..3]);
+        t.extend_from_slice(&unc.to_le_bytes()[..3]);
+        t.push(*method);
+    }
+    let mut name = b"Zlib".to_vec();
+    name.resize(32, 0);
+    t.extend_from_slice(&name);
+    t.extend_from_slice(&dir);
+    (t, ucas)
+}

@@ -3085,8 +3085,24 @@ Owner: open · Status: in progress
       — claimed: Afloat16, branch feature/r3.9-unity-float-textures
 - [x] Decode Unity RGB9e5 shared-exponent textures through the existing bounded picture exporter.
       — claimed: Afloat16, branch feature/r3.9-rgb9e5-textures-20261110
-- [ ] Unreal 5 and Oodle: IoStore packages, unversioned properties and Oodle-compressed paks
-- [ ] Game files: save pictures from IoStore containers (needs the Unreal 5 support above)
+- [x] Unreal 5: IoStore packages and unversioned properties. A container's chunks are read block
+      by block across its .ucas partitions (stored or zlib), an Unreal 5 package's chunk ("zen"
+      package: summary with five or seven offsets, name batch, bulk-data map, export map and
+      bundle order) gives its exports' data, and a texture written without property names is found
+      by the shape of its platform data, its mips read the Unreal 4 or Unreal 5 way (with or
+      without a cooked flag, a bulk header or an index into the bulk-data map), whichever halves.
+      Unversioned Unreal 4 packages are read the same way. Oodle-compressed blocks are refused by
+      name: Oodle is proprietary with no public description, and the only open decoder is
+      GPL-licensed, which the clean-room rule keeps us from reading
+      — branch feature/r3.9-unreal-iostore-packages
+- [x] Game files: save pictures from IoStore containers: `game_unreal_texture_export` takes a
+      .utoc or .ucas with the texture's .uasset path inside, the .ubulk read from the same
+      container — branch feature/r3.9-unreal-iostore-packages
+- [ ] Check the Unreal 5 reading against real cooked games (5.0–5.8, zlib or uncompressed), and
+      say which export is a Texture2D from the script import hashes instead of by its name
+- [ ] Sounds from IoStore containers (`game_unreal_sound_export` refuses them by name)
+- [ ] Oodle-compressed paks and containers: only with a decoder we may use (a published format
+      description, or a permissively licensed implementation)
 - [x] A look at one game's folder or archive could land after the person picked another one, so
       the old profile, archive list or file rows were shown under the new pick and a save could
       name an item from the old game. Done: the button job carries its request, and a result for a

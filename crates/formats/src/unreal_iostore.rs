@@ -213,6 +213,54 @@ impl Toc {
     }
 }
 
+/// A stored piece of a chunk: which .ucas partition, where in it, its sizes and its method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub partition: u64,
+    pub offset: u64,
+    pub compressed_size: u32,
+    pub uncompressed_size: u32,
+    /// "none", a name from the TOC, or `method <n>`.
+    pub method: String,
+}
+
+/// How to read one chunk: its pieces in order, the bytes to drop from the first once
+/// uncompressed, and its length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkRead {
+    pub pieces: Vec<Piece>,
+    pub skip: usize,
+    pub length: u64,
+}
+
+/// Where chunk `chunk`'s bytes are stored.
+pub fn chunk_read(toc: &Toc, chunk: u32) -> Result<ChunkRead, FormatError> {
+    let &(offset, length) = toc.chunks.get(chunk as usize).ok_or_else(|| FormatError::Malformed(format!("there's no chunk {chunk}")))?;
+    let size = u64::from(toc.header.block_size.max(1));
+    if length == 0 {
+        return Ok(ChunkRead { pieces: Vec::new(), skip: 0, length });
+    }
+    let end = offset.checked_add(length).ok_or_else(|| FormatError::Malformed(format!("chunk {chunk} ends past 2^64")))?;
+    let (first, last) = (offset / size, (end - 1) / size);
+    let partition_size = if toc.header.partition_size == 0 { u64::MAX } else { toc.header.partition_size };
+    let pieces = (first..=last)
+        .map(|b| {
+            let block = usize::try_from(b)
+                .ok()
+                .and_then(|b| toc.blocks.get(b))
+                .ok_or_else(|| FormatError::Malformed(format!("chunk {chunk} needs missing block {b}")))?;
+            Ok(Piece {
+                partition: block.offset / partition_size,
+                offset: block.offset % partition_size,
+                compressed_size: block.compressed_size,
+                uncompressed_size: block.uncompressed_size,
+                method: toc.method(block.method),
+            })
+        })
+        .collect::<Result<Vec<_>, FormatError>>()?;
+    Ok(ChunkRead { pieces, skip: usize::try_from(offset % size).unwrap_or(0), length })
+}
+
 /// List the files the (decrypted) directory index names, up to `limit`. The second value counts
 /// them all.
 pub fn files(toc: &Toc, limit: usize) -> Result<(String, Vec<File>, usize), FormatError> {
@@ -275,6 +323,19 @@ mod tests {
 
     fn sample(flags: u8) -> Vec<u8> {
         craft_anything_testkit::games::unreal_utoc(flags, NONE)
+    }
+
+    #[test]
+    fn a_chunk_is_read_from_the_blocks_it_spans() {
+        let toc = toc(&sample(9)).unwrap();
+        let big = chunk_read(&toc, 0).unwrap();
+        assert_eq!(big.pieces.len(), 2, "100 000 bytes span two 64 KiB blocks");
+        assert_eq!((big.skip, big.length), (0, 100_000));
+        assert!(big.pieces.iter().all(|p| p.method == "Oodle" && p.partition == 0));
+        let small = chunk_read(&toc, 2).unwrap();
+        assert_eq!(small.pieces.len(), 1);
+        assert!(small.pieces[0].offset > big.pieces[1].offset);
+        assert!(chunk_read(&toc, 3).is_err(), "there are three chunks");
     }
 
     #[test]
