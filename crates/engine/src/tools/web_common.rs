@@ -304,6 +304,7 @@ impl Browser {
             .spawn()?;
         let name = exe.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "the browser".into());
         let endpoint = Self::await_devtools(&profile_dir, dl, &mut proc, &tail, &name)?;
+        await_first_page(&endpoint, dl, FIRST_PAGE_CAP, || proc.is_finished());
         let version = cdp::json_version(&endpoint, dl)?;
         Ok(Browser {
             product: version.get("Browser").and_then(Value::as_str).unwrap_or("unknown").to_string(),
@@ -393,6 +394,34 @@ impl Browser {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+/// The longest `await_first_page` waits: well above the 2.6 s Vivaldi took on a loaded machine.
+const FIRST_PAGE_CAP: Duration = Duration::from_secs(5);
+
+/// Whether a page in `/json/list` has a title. A page gets one when it commits its first
+/// navigation; Vivaldi lists it with an empty title until then.
+fn page_committed(targets: &[Value]) -> bool {
+    targets.iter().any(|t| t.get("type").and_then(Value::as_str) == Some("page") && t.get("title").and_then(Value::as_str).is_some_and(|s| !s.is_empty()))
+}
+
+/// Wait, without attaching, until the launched browser's first page has committed. Vivaldi writes
+/// `DevToolsActivePort` before that, and a page attached to earlier never answers again, so a
+/// call on it ends in "the browser did not answer in time" (#2915). Chromium 158 showed the
+/// title within about 50 ms. Never fails: a browser that gives no title in `cap`, or ends, is attached
+/// to as before. The wait never takes more than half of what is left of `dl`, so the rest of the
+/// launch keeps time to run, and each request is bounded by what is left of the wait, so a browser
+/// that accepts the connection and never answers cannot hold the launch past it.
+fn await_first_page(ep: &Endpoint, dl: &Deadline, cap: Duration, mut gone: impl FnMut() -> bool) {
+    let cap = cap.min(dl.left() / 2);
+    let started = std::time::Instant::now();
+    while started.elapsed() < cap && !dl.expired() && !gone() {
+        let request = dl.within(cap.saturating_sub(started.elapsed()));
+        if cdp::json_list(ep, &request).is_ok_and(|targets| page_committed(&targets)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1273,6 +1302,77 @@ pub fn png_artifact(bytes: &[u8]) -> Result<Value, ToolError> {
 
 #[cfg(test)]
 mod tests {
+    /// #2915: the wait for a browser's first page ends at its cap when no page ever gets a title,
+    /// and it polls without attaching, so a browser that never titles a page is used as before.
+    #[test]
+    fn the_wait_for_a_first_page_ends_at_its_cap() {
+        use super::{Duration, await_first_page, cdp};
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ep = cdp::parse_endpoint(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p = polls.clone();
+        std::thread::spawn(move || {
+            let body = r#"[{"id":"p1","type":"page","title":"","url":"about:blank"}]"#;
+            for mut conn in listener.incoming().flatten() {
+                let mut head = [0u8; 1024];
+                let _ = conn.read(&mut head);
+                p.fetch_add(1, SeqCst);
+                let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let dl = cdp::Deadline::new(Duration::from_secs(120), crate::tool::CancelToken::default());
+        await_first_page(&ep, &dl, Duration::from_millis(200), || false);
+        assert!(polls.load(SeqCst) >= 1, "it looked at the page list");
+        assert!(!dl.expired(), "it stopped at its own cap, long before the call's deadline");
+    }
+
+    /// #2915 review: a browser that accepts the connection for `/json/list` and never answers must
+    /// not hold the launch past the cap, whatever deadline the caller gave.
+    #[test]
+    fn a_page_list_that_is_never_answered_does_not_outlast_the_cap() {
+        use super::{Duration, await_first_page, cdp};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ep = cdp::parse_endpoint(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
+        std::thread::spawn(move || {
+            // Hold every connection open without a word.
+            let mut held = Vec::new();
+            for conn in listener.incoming().flatten() {
+                held.push(conn);
+            }
+        });
+        // A deadline between the cap (200 ms) and `FIRST_PAGE_CAP` (5 s): a request bound longer than
+        // the cap would run into it.
+        let dl = cdp::Deadline::new(Duration::from_secs(2), crate::tool::CancelToken::default());
+        await_first_page(&ep, &dl, Duration::from_millis(200), || false);
+        assert!(!dl.expired(), "it stopped at its own cap, not at the call's deadline");
+    }
+
+    /// #2917 review: when the caller's deadline is short and the page never gets a title, the wait
+    /// leaves part of the deadline for the rest of the launch.
+    #[test]
+    fn the_wait_for_a_first_page_leaves_time_for_the_rest_of_the_launch() {
+        use super::{FIRST_PAGE_CAP, await_first_page, cdp};
+        use std::io::{Read, Write};
+        use std::time::Duration;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ep = cdp::parse_endpoint(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
+        std::thread::spawn(move || {
+            let body = r#"[{"id":"p1","type":"page","title":"","url":"about:blank"}]"#;
+            for mut conn in listener.incoming().flatten() {
+                let mut head = [0u8; 1024];
+                let _ = conn.read(&mut head);
+                let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        // Shorter than the real cap, so only the share of the deadline can end the wait.
+        let dl = cdp::Deadline::new(Duration::from_secs(1), crate::tool::CancelToken::default());
+        await_first_page(&ep, &dl, FIRST_PAGE_CAP, || false);
+        assert!(!dl.expired(), "the launch still has time for its next calls");
+    }
+
     /// The dialogs a page opened are reported with the first line of their message and the answer
     /// `answering_dialogs` gives: alerts accepted, confirm/prompt dismissed.
     #[test]

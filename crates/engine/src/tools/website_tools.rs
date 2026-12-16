@@ -1784,6 +1784,61 @@ mod tests {
         assert!(err.remediation.is_some_and(|r| r.contains("Settings")));
     }
 
+    /// #2915: Vivaldi lists its first page with an empty title and never answers a page attached
+    /// to before that page commits, so the launched browser is not attached to until it has a
+    /// title. The stand-in "browser" is a script that publishes the port of a fake DevTools
+    /// server, which keeps the title empty for the first few list requests and refuses every
+    /// WebSocket upgrade; it counts the upgrades that arrive while the title is still empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_launched_browser_is_not_attached_to_before_its_first_page_has_a_title() {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (lists, attaches, early) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (l, a, e) = (lists.clone(), attaches.clone(), early.clone());
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut head = vec![0u8; 4096];
+                let n = conn.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(head.get(..n).unwrap_or_default()).into_owned();
+                let body = if head.starts_with("GET /json/list") {
+                    let seen = l.fetch_add(1, SeqCst) + 1;
+                    let title = if seen >= 4 { "Ready" } else { "" };
+                    format!(
+                        r#"[{{"id":"p1","type":"page","title":"{title}","url":"about:blank","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/page/p1"}}]"#
+                    )
+                } else if head.starts_with("GET /json/version") {
+                    r#"{"Browser":"Stand-in/1","Protocol-Version":"1.3","User-Agent":"stand-in"}"#.to_string()
+                } else {
+                    // A WebSocket upgrade: note whether the title was still empty, then hang up.
+                    a.fetch_add(1, SeqCst);
+                    if l.load(SeqCst) < 4 {
+                        e.fetch_add(1, SeqCst);
+                    }
+                    continue;
+                };
+                let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("stand-in-browser");
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --user-data-dir=*) d=\"${{a#--user-data-dir=}}\";; esac; done\nprintf '{port}\\n/devtools/browser/x\\n' > \"$d/DevToolsActivePort\"\nexec sleep 30\n"
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+        let mut s = crate::testing::session();
+        s.settings.engines.tools.chromium = Some(exe);
+        let opts = crate::CallOptions::new(crate::Caller::Cli).with_consent(crate::Consent::Granted);
+        let err = crate::Engine::new(s).call("web_site_open", json!({"url": "https://example.com", "timeout_secs": 30}), opts).unwrap_err();
+        assert!(attaches.load(SeqCst) >= 1, "the browser is attached to once it has a title, so this reached the upgrade: {err:?}");
+        assert_eq!(early.load(SeqCst), 0, "no attach while the first page had no title");
+    }
+
     /// #160: a section that only shows once it's scrolled into view is in the full-page picture.
     /// Live: it needs a Chromium-based browser, so it runs with `--ignored`.
     #[test]
