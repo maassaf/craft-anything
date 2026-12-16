@@ -1981,6 +1981,25 @@ Owner: maintainers · Status: in progress
       the screen locked, it found no window: say the screen is locked, as for Screen Recording
 - [ ] Picture a Wayland program's own window through the desktop's screenshot portal
 - [ ] Short scripted input sessions (enigo) to record screens of the original
+- [x] Explore each window once (#2486): `analysis::ui_explore` gives each window of a UI tree
+      (`runtime_ui_read`'s nodes) an identity from its structure and controls (role, class,
+      automation id, nesting; never titles, values or positions; a list's row count left out),
+      so a dialog reached from a second screen is known as the one already explored, with where
+      it was first reached. A control that froze, hung or closed the program is remembered by
+      its window and place in it and isn't pressed again on the same build; a new build or
+      `retry_known` asks again, and old answers are kept. Typed, versioned serde data (a newer
+      version is refused). Unit tests with stand-in trees only; nothing drives it yet
+      - claimed: ilijachrchev, branch feature/2486-explore-once
+- [ ] An explore loop that uses it: press each control of each new window through
+      `runtime_ui_walkthrough_record`, skip known windows and known hazards, and report them
+      ("same dialog as on ...", "known problem on this build, not re-tried") (#2486)
+- [ ] Keep the explore memory with the project (atomic write, `EXPLORE_MEMORY_VERSION`) and
+      write results as the run goes, so one stuck spot doesn't lose what was found before it (#2486)
+- [ ] Explore in modules (one per main screen or tile, likely trouble spots first), each writing
+      a short report as it ends, so one stuck module costs only that module (#2486)
+- [ ] One question pool every module reads and writes ("does this screen open, does it look
+      right, is the log clean"), each answer recording its build; a press leading to an answered
+      dialog goes to the back of the queue (#2486)
 - [x] A macOS app bundle picked as an app target (`TipCalc.app`) is studied as a plain folder: the
       study finds no program in it ("Couldn't find the program to decompile"), so Deep mode skips
       Ghidra, the console runs and the window picture. Study the program its `Info.plist` names
