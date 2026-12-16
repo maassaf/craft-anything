@@ -85,6 +85,44 @@ fn run_tool(
 const UNITY_NO_LICENCE: &str = "No valid Unity Editor license";
 const UNITY_LICENCE_FIX: &str = "Unity needs its free licence first: open Unity Hub, sign in and accept the Personal licence, then try again.";
 
+/// What Unity says when another Unity already has the project open: a build the builder started
+/// without waiting for it (PowerShell's `&` returns at once from Unity's editor), or the editor
+/// itself. And what to tell the person when it stays open.
+const UNITY_PROJECT_OPEN: &str = "another Unity instance is running with this project open";
+const UNITY_PROJECT_OPEN_FIX: &str = "Another Unity is still running with this project open (a build that was started without waiting for it to finish, or Unity's editor). Let it finish or close it, then check again.";
+/// How long a check waits for that other Unity to let the project go, and how often it tries again.
+const UNITY_OPEN_WAIT: Duration = Duration::from_secs(3 * 60);
+const UNITY_OPEN_RETRY: Duration = Duration::from_secs(5);
+
+/// Run Unity in a project we made, waiting while another Unity has it open (see
+/// [`wait_for_open_project`]): there it's a build the builder started and didn't wait for.
+fn run_unity(app: &Path, editor: &Path, args: &[String], minutes: u64, stop: &CheckStop, env: &[(&str, &OsStr)]) -> Result<(bool, String), ToolError> {
+    wait_for_open_project(UNITY_OPEN_WAIT, UNITY_OPEN_RETRY, stop, || run_in(app, editor, args, minutes, stop, env))
+}
+
+/// Run `run` again while Unity refuses because another Unity has the project open, for up to `wait`
+/// (never past the round's limit), trying every `every`. The last result comes back, so a run still
+/// refused carries [`UNITY_PROJECT_OPEN`] to the caller. A pause or the round's limit ends the wait:
+/// the next run reports it, as `run` refuses to start then.
+fn wait_for_open_project(
+    wait: Duration,
+    every: Duration,
+    stop: &CheckStop,
+    mut run: impl FnMut() -> Result<(bool, String), ToolError>,
+) -> Result<(bool, String), ToolError> {
+    let until = Instant::now() + stop.time_left().map_or(wait, |left| wait.min(left));
+    loop {
+        let (ok, out) = run()?;
+        if ok || !out.contains(UNITY_PROJECT_OPEN) || Instant::now() >= until {
+            return Ok((ok, out));
+        }
+        let next = (Instant::now() + every).min(until);
+        while Instant::now() < next && !stop.cancelled() {
+            std::thread::sleep(Duration::from_millis(100).min(next.saturating_duration_since(Instant::now())));
+        }
+    }
+}
+
 /// A person's own project: its engine's build, else its toolchain's, else a static site. One we
 /// know no way to build isn't a failure, and the note says nothing ran.
 pub(super) fn own_build_check(
@@ -114,9 +152,13 @@ fn own_unity_args(app: &Path) -> Vec<String> {
     ["-batchmode", "-quit", "-nographics", "-projectPath", &app.display().to_string(), "-logFile", "-"].map(String::from).to_vec()
 }
 
+/// A person's own project is usually open in their Unity editor, which keeps it for as long as they
+/// work, so the check says so at once instead of waiting for it ([`run_unity`] waits for a build
+/// in a project we made).
 fn own_unity_check(app: &Path, editor: &Path, stop: &CheckStop, env: &[(&str, &OsStr)]) -> Result<(bool, String), ToolError> {
     match run_in(app, editor, &own_unity_args(app), 4 * 60, stop, env) {
         Ok((_, out)) if out.contains(UNITY_NO_LICENCE) => Ok((false, UNITY_LICENCE_FIX.into())),
+        Ok((false, out)) if out.contains(UNITY_PROJECT_OPEN) => Ok((false, UNITY_PROJECT_OPEN_FIX.into())),
         Ok((true, _)) => Ok((true, "The Unity project opened and its scripts compiled.".into())),
         Ok((false, out)) => Ok((false, format!("Build failed: {}", error_lines(&out)))),
         Err(e) => step_error("build", e),
@@ -196,7 +238,15 @@ pub(super) fn build_check(
                 return Ok((false, missing(app, place, format!("No Unity project found in {place} yet."))));
             }
             let args = ["-batchmode", "-quit", "-nographics", "-projectPath", &app_s, "-executeMethod", "CraftBuild.Build", "-logFile", "-"].map(String::from);
-            run(ed, &args, 4 * 60).map(|(ok, out)| if out.contains(UNITY_NO_LICENCE) { (false, UNITY_LICENCE_FIX.into()) } else { (ok && built(), out) })
+            run_unity(app, ed, &args, 4 * 60, stop, env).map(|(ok, out)| {
+                if out.contains(UNITY_NO_LICENCE) {
+                    (false, UNITY_LICENCE_FIX.into())
+                } else if !ok && out.contains(UNITY_PROJECT_OPEN) {
+                    (false, UNITY_PROJECT_OPEN_FIX.into())
+                } else {
+                    (ok && built(), out)
+                }
+            })
         }
         (Some(game::Builder::Unreal), Some(ed)) => {
             let Some(uproject) = uproject(app) else {
@@ -332,10 +382,27 @@ fn engine_project(b: game::Builder, app: &Path) -> bool {
     }
 }
 
-/// The lines that explain a failed build: error lines first, else the last lines.
+/// How many lines after a "fatal error:" line say what the error was (Unity puts its reason there).
+const FATAL_REASON_LINES: usize = 3;
+
+/// The lines that explain a failed build: a fatal error with the lines that give its reason first,
+/// then the other error lines, else the last lines.
 pub(super) fn error_lines(out: &str) -> String {
     let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-    let errors: Vec<&str> = lines.iter().copied().filter(|l| l.to_ascii_lowercase().contains("error") || l.contains("licen")).take(12).collect();
+    let (mut fatal, mut other, mut reason_left) = (Vec::new(), Vec::new(), 0);
+    for &line in &lines {
+        let lower = line.to_ascii_lowercase();
+        if reason_left > 0 {
+            fatal.push(line);
+            reason_left -= 1;
+        } else if lower.trim_end().ends_with("fatal error:") {
+            fatal.push(line);
+            reason_left = FATAL_REASON_LINES;
+        } else if lower.contains("error") || line.contains("licen") {
+            other.push(line);
+        }
+    }
+    let errors: Vec<&str> = fatal.into_iter().chain(other).take(12).collect();
     if errors.is_empty() { lines[lines.len().saturating_sub(12)..].join("\n") } else { errors.join("\n") }
 }
 
@@ -763,5 +830,61 @@ func TestAnswer(t *testing.T) {
         let unreal_err = build_check(d.path(), "app/", "Unreal Engine", None, Some(Path::new("UnrealEditor")), &stop, &[]).unwrap_err();
         assert_eq!(unreal_err.code, ErrorCode::EngineMissing);
         assert!(is_unavailable_tool_error(&unreal_err));
+    }
+
+    /// What Unity 6000.6 printed (our own run, 2026-12-07, shortened) when a check's batch run met a
+    /// project that a build started without waiting still had open.
+    const UNITY_OPEN_OUTPUT: &str = "[Licensing::Module] Trying to connect to existing licensing client channel...\n\
+        [Licensing::Module] Error: Access token is unavailable; failed to update\n\
+        [Licensing::Client] Successfully updated license, isAsync: True, time: 0.00\n\
+        Aborting batchmode due to fatal error:\n\
+        It looks like another Unity instance is running with this project open.\n\n\
+        Multiple Unity instances cannot open the same project.\n\n\
+        Project: C:/p/app\n";
+
+    #[test]
+    fn a_fatal_error_keeps_the_lines_that_say_why_ahead_of_other_errors() {
+        let summary = error_lines(UNITY_OPEN_OUTPUT);
+        let reason = summary.find("Multiple Unity instances cannot open the same project").unwrap_or_else(|| panic!("{summary}"));
+        let licence = summary.find("Access token is unavailable").unwrap_or_else(|| panic!("{summary}"));
+        assert!(reason < licence, "{summary}");
+    }
+
+    #[test]
+    fn a_check_waits_for_another_unity_to_let_the_project_go() {
+        let stop = CheckStop::default();
+        let mut runs = 0;
+        let (ok, _) = wait_for_open_project(Duration::from_secs(5), Duration::from_millis(10), &stop, || {
+            runs += 1;
+            Ok(if runs < 3 { (false, UNITY_OPEN_OUTPUT.into()) } else { (true, "Build Finished, Result: Success.".into()) })
+        })
+        .unwrap();
+        assert!(ok, "it builds once the other Unity has let the project go");
+        assert!(runs > 1);
+    }
+
+    #[test]
+    fn a_project_left_open_is_reported_after_the_wait() {
+        let stop = CheckStop::default();
+        let (wait, started) = (Duration::from_millis(150), Instant::now());
+        let (ok, out) = wait_for_open_project(wait, Duration::from_millis(10), &stop, || Ok((false, UNITY_OPEN_OUTPUT.into()))).unwrap();
+        assert!(!ok && out.contains(UNITY_PROJECT_OPEN), "{out}");
+        assert!(started.elapsed() >= wait, "it waited before giving up");
+    }
+
+    #[test]
+    fn a_pause_ends_the_wait_for_an_open_project() {
+        let token = CancelToken::default();
+        let stop = CheckStop::from(&token);
+        let started = Instant::now();
+        // As `run_in` does, a run refuses to start once the check is paused.
+        let err = wait_for_open_project(Duration::from_secs(60), Duration::from_secs(30), &stop, || {
+            stop.check()?;
+            token.cancel();
+            Ok((false, UNITY_OPEN_OUTPUT.into()))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(30), "the pause didn't wait out the retry");
     }
 }
