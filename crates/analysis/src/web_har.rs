@@ -401,6 +401,123 @@ fn merge_outlines(a: Value, b: Value) -> Value {
     }
 }
 
+/// The offset in `raw` of the byte that `from_utf8_lossy(raw)` put at `lossy`: each invalid
+/// sequence of 1 to 3 bytes takes the 3 bytes of U+FFFD there. `lossy` is on a character boundary.
+fn offset_before_decoding(raw: &[u8], lossy: usize) -> usize {
+    let (mut text, mut original) = (0, 0);
+    for chunk in raw.utf8_chunks() {
+        let valid = chunk.valid().len();
+        if lossy <= text + valid {
+            return original + lossy.saturating_sub(text);
+        }
+        text += valid;
+        original += valid;
+        if !chunk.invalid().is_empty() {
+            text += char::REPLACEMENT_CHARACTER.len_utf8();
+            original += chunk.invalid().len();
+        }
+    }
+    original
+}
+
+/// `text` is `raw` decoded with `from_utf8_lossy`.
+fn sse_outline(text: &str, raw: &[u8], red: &mut Redactor, pointer: &str) -> Value {
+    // Counts decoded bytes, so invalid input only makes the cut come a little earlier.
+    const MAX_BYTES: usize = 256 * 1024;
+    const MAX_EVENTS: usize = 100;
+    const MAX_LABEL_BYTES: usize = 256;
+    let mut events = Vec::new();
+    let mut omitted = 0usize;
+    let mut omitted_from = None;
+    let mut id: Option<usize> = None;
+    let mut id_changed = false;
+    let mut event: Option<&str> = None;
+    let mut data = Vec::new();
+    let mut has_data = false;
+    let mut offset = 0usize;
+    let mut event_start = 0usize;
+    let mut lines = text.split_inclusive(['\r', '\n']).peekable();
+    while let Some(next_line) = lines.next() {
+        let mut end = offset + next_line.len();
+        if next_line.ends_with('\r') && lines.peek().is_some_and(|next| *next == "\n") {
+            lines.next();
+            end += 1;
+        }
+        let mut line = next_line.trim_end_matches(['\r', '\n']);
+        if offset == 0 {
+            line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        }
+        let keep = end <= MAX_BYTES && events.len() < MAX_EVENTS && omitted_from.is_none();
+        if !keep {
+            omitted_from.get_or_insert(event_start);
+        }
+        if line.is_empty() {
+            if has_data {
+                if keep {
+                    let joined = data.join("\n");
+                    let shape = if let Ok(value) = serde_json::from_str::<Value>(&joined) {
+                        let mut sr = OutlineRedactions { needles: &red.needles, log: Vec::new() };
+                        let outline = json_outline(&value, 0, &mut sr, pointer);
+                        red.log.extend(sr.log);
+                        outline
+                    } else {
+                        json!("string")
+                    };
+                    let mut item = Map::new();
+                    item.insert("data".into(), shape);
+                    if let Some(length) = id {
+                        item.insert(
+                            "id".into(),
+                            json!({"length": length.min(MAX_LABEL_BYTES), "truncated": length > MAX_LABEL_BYTES, "inherited": !id_changed}),
+                        );
+                    }
+                    if let Some(label) = event {
+                        let label = red.text(pointer, label);
+                        let mut end = label.len().min(MAX_LABEL_BYTES);
+                        while !label.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        item.insert("event".into(), json!({"name": &label[..end], "truncated": end < label.len()}));
+                    }
+                    events.push(Value::Object(item));
+                } else {
+                    omitted += 1;
+                }
+                data.clear();
+                has_data = false;
+            }
+            event = None;
+            id_changed = false;
+            event_start = end;
+        } else if !line.starts_with(':') {
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "id" if keep && !value.contains('\0') => {
+                    id = (!value.is_empty()).then_some(value.len());
+                    id_changed = true;
+                }
+                "event" if keep => event = (!value.is_empty()).then_some(value),
+                "data" => {
+                    has_data = true;
+                    if keep {
+                        data.push(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        offset = end;
+    }
+    if has_data {
+        omitted += 1;
+        omitted_from.get_or_insert(event_start);
+    }
+    let bytes = raw.len();
+    let omitted_bytes = omitted_from.map_or(0, |start| bytes.saturating_sub(offset_before_decoding(raw, start)));
+    json!({"kind": "event-stream", "bytes": bytes, "events": events, "omitted_events": omitted, "omitted_bytes": omitted_bytes})
+}
+
 fn body_outline(
     mime: Option<&str>,
     text: Option<&str>,
@@ -417,6 +534,11 @@ fn body_outline(
     };
     let bytes = decoded_bytes.as_ref().map_or(0, Vec::len);
     let decoded = decoded_bytes.as_deref().map(|b| String::from_utf8_lossy(b).into_owned());
+    if mime_l.split(';').next().is_some_and(|m| m.trim() == "text/event-stream")
+        && let (Some(t), Some(raw)) = (decoded.as_deref(), decoded_bytes.as_deref())
+    {
+        return sse_outline(t, raw, red, pointer);
+    }
     let json_like = mime_l.contains("json") || decoded.as_deref().is_some_and(|t| t.trim_start().starts_with('{') || t.trim_start().starts_with('['));
     if json_like && let Some(v) = decoded.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()) {
         let mut sr = OutlineRedactions { needles: &red.needles, log: Vec::new() };
@@ -772,6 +894,66 @@ fn utc_iso(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_stream_outlines_data_without_values() {
+        let mut red = Redactor::new(&["secret-value".into()]);
+        let body = "\u{feff}: comment\nid: 1\nevent: update\ndata: {\"name\":\"secret-value\"}\n\ndata: {\ndata: \"count\": 2}\n\nretry: 1000\ndata: hello\n\n";
+        let result = body_outline(Some("text/event-stream"), Some(body), None, &[], &mut red, "/body");
+        let events = result["events"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(events[0]["data"]["properties"].get("name").is_some());
+        assert!(events[1]["data"]["properties"].get("count").is_some());
+        assert!(!result.to_string().contains("secret-value"));
+        assert!(!result.to_string().contains("hello"));
+    }
+
+    #[test]
+    fn event_stream_bounds_and_redacts_metadata() {
+        let mut red = Redactor::new(&["secret-value".into()]);
+        let stream = format!("id: secret-value\nevent: secret-value\ndata: first\n\n{}", "data: next\n\n".repeat(105));
+        let result = body_outline(Some("text/event-stream"), Some(&stream), None, &[], &mut red, "/body");
+        assert!(!result.to_string().contains("secret-value"));
+        assert!(result["omitted_events"].as_u64().unwrap() > 0);
+        assert!(result["omitted_bytes"].as_u64().unwrap() > 0);
+        let large = format!("data: {}\n\ndata: next\n\n", "x".repeat(300_000));
+        let result = body_outline(Some("text/event-stream"), Some(&large), None, &[], &mut red, "/body");
+        assert!(result["events"].as_array().unwrap().is_empty());
+        assert!(result["omitted_events"].as_u64().unwrap() >= 2);
+        assert!(result["omitted_bytes"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn event_stream_metadata_is_bounded_and_trailing_event_is_counted() {
+        let mut red = Redactor::new(&[]);
+        let id = "x".repeat(200_000);
+        let label = "y".repeat(500);
+        let stream = format!("id: {id}\nevent: {label}\ndata: first\n\n{}data: unfinished", "data: more\n\n".repeat(90));
+        let result = body_outline(Some("text/event-stream"), Some(&stream), None, &[], &mut red, "/body");
+        let events = result["events"].as_array().unwrap();
+        assert!(result.to_string().len() < stream.len() * 2);
+        assert!(!result.to_string().contains(&id));
+        assert_eq!(events[0]["id"]["inherited"], false);
+        assert_eq!(events[1]["id"]["inherited"], true);
+        assert_eq!(events[0]["id"]["truncated"], true);
+        assert_eq!(events[0]["event"]["truncated"], true);
+        assert!(events[1].get("event").is_none());
+        assert!(result["omitted_events"].as_u64().unwrap() > 0);
+        assert!(result["omitted_bytes"].as_u64().unwrap() >= "data: unfinished".len() as u64);
+        let empty = body_outline(Some("text/event-stream"), Some("id:\nevent:\ndata: text\n\n"), None, &[], &mut red, "/body");
+        assert!(empty["events"][0].get("id").is_none());
+        assert!(empty["events"][0].get("event").is_none());
+    }
+
+    #[test]
+    fn omitted_stream_bytes_are_counted_in_the_bytes_that_were_recorded() {
+        let mut red = Redactor::new(&[]);
+        // `data: ` + ten 0xFF + a cut-off 3-byte character, a blank line, then `data: unfinished`.
+        let stream = "ZGF0YTog/////////////+KCCgpkYXRhOiB1bmZpbmlzaGVk";
+        let result = body_outline(Some("text/event-stream"), Some(stream), Some("base64"), &[], &mut red, "/body");
+        assert_eq!(result["omitted_events"], 1);
+        assert_eq!(result["omitted_bytes"], "data: unfinished".len());
+    }
 
     #[test]
     fn split_url_authority_cases() {
