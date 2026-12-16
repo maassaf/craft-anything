@@ -88,6 +88,8 @@ pub struct BriefCx<'a> {
     pub sees_pictures: bool,
     /// The builder's tools run in this app's Flatpak sandbox (not on another computer over SSH).
     pub sandboxed: bool,
+    /// Deep-mode inspection family for a local target so prompts name the matching tools.
+    pub(crate) inspection: craft_anything_engine::target::InspectionFamily,
 }
 
 /// The words the app uses for a kind's result.

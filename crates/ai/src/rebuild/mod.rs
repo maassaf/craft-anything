@@ -454,6 +454,7 @@ impl RebuildRun {
             long_step: Default::default(),
             spend: Default::default(),
             gate,
+            inspection: None,
         };
         let r2 = running.clone();
         let key_store = hub.keys.clone();
@@ -659,9 +660,9 @@ pub fn preview(ws: &Workspace) -> Result<StaticServer, ToolError> {
     serve_dir(&site).map_err(|e| ToolError::io(site.display(), e))
 }
 
-/// Deep mode on a program requires decompiling, so a build turn that ends without the builder
-/// ever having decompiled in this project gets [`DECOMPILE_FIRST`] (once per run). A decompile in
-/// an earlier run counts: each request from the person starts a new run.
+/// Deep mode on a program requires inspecting its code, so a build turn that ends without the
+/// builder ever having inspected it in this project gets [`decompile_first`] (once per run). An
+/// inspection in an earlier run counts: each request from the person starts a new run.
 fn needs_decompile_reminder(deep: bool, manifest: &craft_anything_engine::workspace::Manifest) -> bool {
     deep && matches!(manifest.target, TargetRef::Local { .. }) && !manifest.decompiled
 }
@@ -702,6 +703,8 @@ struct Worker {
     /// The hold on the spending limit our own API loops take request by request (R5.3), for a
     /// builder billed to an API key; `None` for any other.
     gate: Option<Arc<ledger::SpendGate>>,
+    /// Deep-mode inspection family for this run's local target, once decided.
+    inspection: Option<craft_anything_engine::target::InspectionFamily>,
 }
 
 /// The project a run records its usage in, and when it last did.
@@ -1233,6 +1236,8 @@ impl Worker {
         let ghidra = s.settings.ghidra_launcher().is_some();
         let image_model = s.settings.assets.image_model.clone();
         drop(s);
+        let inspection = study::inspection_for(deep, &ws.manifest.target, kind);
+        self.inspection = deep.then_some(inspection);
         let cx = BriefCx {
             ws,
             deep,
@@ -1242,6 +1247,7 @@ impl Worker {
             image_model: image_model.as_deref(),
             sees_pictures,
             sandboxed: craft_anything_platform::in_flatpak() && !study::tools_run_remotely(remote, api_loop),
+            inspection,
         };
         // The project's settings as they are now, for an agent that carries on its session.
         let now = || kind.follow_up_sections(&cx).iter().map(|s| format!("\n\n{s}")).collect::<String>() + &pictures_reminder(ws, sees_pictures);
@@ -1377,7 +1383,7 @@ impl Worker {
                 }
                 if !reminded && needs_decompile_reminder(deep, &ws.manifest) {
                     reminded = true;
-                    prompt = DECOMPILE_FIRST.to_string();
+                    prompt = decompile_first(inspection).to_string();
                     continue;
                 }
             }
@@ -1972,8 +1978,14 @@ impl Worker {
         // Kept across retries and the fresh start: whichever conversation is lost, every note
         // taken in this turn so far is one the feed already shows as delivered.
         self.taken_in_turn.clear();
+        let inspection = deep.then(|| {
+            self.inspection.unwrap_or_else(|| {
+                let studies_folder = self.self_check.as_ref().is_some_and(|(k, _)| k.studies_folder());
+                study::inspection_for_target(true, &ws.manifest.target, studies_folder)
+            })
+        });
         loop {
-            let result = self.converse_turn(ws, agent, &prompt, retry, tries >= TRANSIENT_RETRIES);
+            let result = self.converse_turn(ws, agent, &prompt, retry, tries >= TRANSIENT_RETRIES, inspection);
             // Kept first, so a card about spending that nobody answers doesn't lose it.
             let lost = result.is_err() && agent.session_lost();
             if lost {
@@ -2070,7 +2082,7 @@ impl Worker {
     /// Send one message and pump the agent until its turn ends, relaying events and inbox
     /// requests. Returns the agent's reply text.
     fn converse(&mut self, ws: &mut Workspace, agent: &mut dyn Conversation, text: &str) -> Result<String, ToolError> {
-        self.converse_turn(ws, agent, text, false, false)
+        self.converse_turn(ws, agent, text, false, false, None)
     }
 
     fn converse_turn(
@@ -2080,6 +2092,7 @@ impl Worker {
         text: &str,
         retry: bool,
         transient_retries_exhausted: bool,
+        inspection: Option<craft_anything_engine::target::InspectionFamily>,
     ) -> Result<String, ToolError> {
         // Until its report says what it cost, a try's cost isn't known.
         self.spend.last_try_cost_unknown = true;
@@ -2099,6 +2112,9 @@ impl Worker {
         let mut refresh = false;
         // Steps that run unusually long are named in the feed (#2429), never stopped.
         let mut long = long_step::LongSteps::new(self.long_step);
+        // Qualifying inspection calls in flight: only successful completions (or calls from an
+        // adapter that emits no ToolFinished before a successful TurnDone) mark `decompiled`.
+        let mut pending_inspections: Vec<String> = Vec::new();
         let roots = [ws.app_dir(), ws.root.clone()];
         loop {
             if self.stop.is_cancelled() {
@@ -2139,10 +2155,20 @@ impl Worker {
                         }
                     }
                     // Decided on the tool's own id (its CLI and `mcp__…__` names included).
-                    AgentEvent::ToolStarted { tool, .. }
-                        if self.engine.registry().canonical(tool) == Some(craft_anything_engine::tools::native_function::PSEUDOCODE_TOOL) =>
+                    // Record on start and credit on successful ToolFinished so failed calls do not
+                    // mark the workspace inspected.
+                    AgentEvent::ToolStarted { call_id, tool, input }
+                        if inspection.is_some_and(|family| self.engine.registry().canonical(tool).is_some_and(|id| family.tool_marks_inspected(id, input))) =>
                     {
-                        ws.manifest.decompiled = true
+                        pending_inspections.push(call_id.clone());
+                    }
+                    AgentEvent::ToolFinished { call_id, ok, .. } => {
+                        if let Some(pos) = pending_inspections.iter().position(|id| id == call_id) {
+                            pending_inspections.swap_remove(pos);
+                            if *ok {
+                                ws.manifest.decompiled = true;
+                            }
+                        }
                     }
                     AgentEvent::Error { message, remediation, .. } => failed = Some((message.clone(), remediation.clone())),
                     _ => {}
@@ -2189,6 +2215,11 @@ impl Worker {
                     // build that never happened would only mislead.
                     if let Some((m, r)) = failed {
                         return Err(ToolError::new(ErrorCode::ProgramFailed, m).with_remediation(r.unwrap_or_default()));
+                    }
+                    // Adapters/tests that emit ToolStarted without ToolFinished still count when
+                    // the turn itself completed without error.
+                    if !pending_inspections.is_empty() {
+                        ws.manifest.decompiled = true;
                     }
                     return Ok(reply);
                 }

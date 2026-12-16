@@ -2157,6 +2157,16 @@ Owner: open · Status: in progress
       game default), and the app kind takes "console program", "command line", "CLI" and "terminal
       app" requests as console ones
       — claimed: justinjohn0306, branch bugfix/r2.7-build-with-rust-console
+- [x] Deep-mode study, prompts and decompiled tracking now match the target's inspection family
+      (`TargetKind::inspection_family` / `Target::inspection_family`) instead of assuming native
+      machine code for every local target (#2168). Ghidra preparation skips IL-only .NET, Java,
+      Android, JavaScript/Electron and unknown or folder targets (mixed-mode .NET keeps Ghidra);
+      briefs and `decompile_first` reminders name the matching tool family (or general inspection
+      when a target cannot be loaded or is unknown, without guessing from file extensions); a
+      loaded native binary beside a `package.json` keeps native inspection; and what counts as
+      inspected is enforced per family (so native pseudocode on a stub does not mark an IL-only
+      .NET assembly inspected). PR #2170
+      — claimed: Nghiathan13, branch fix/deep-decompile-by-target-kind
 
 ### R2.8 Clean room means clean room
 Owner: maintainers · Status: in progress

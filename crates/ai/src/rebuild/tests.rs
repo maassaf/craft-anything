@@ -26,7 +26,13 @@ fn kind_of(request: &str, target: &TargetRef, stack: &str) -> &'static str {
     KindRegistry::built_in().detect(request, target, stack).unwrap().id()
 }
 fn brief(ws: &Workspace, k: &str, deep: bool, ghidra: bool, editor: Option<&Path>, assets: bool, extra: Option<&str>) -> String {
-    super::brief(kind(k).as_ref(), &BriefCx { ws, deep, ghidra, editor, assets, image_model: None, sees_pictures: true, sandboxed: false }, extra)
+    let target_kind = kind(k);
+    let inspection = study::inspection_for(deep, &ws.manifest.target, target_kind.as_ref());
+    super::brief(
+        target_kind.as_ref(),
+        &BriefCx { ws, deep, ghidra, editor, assets, image_model: None, sees_pictures: true, sandboxed: false, inspection },
+        extra,
+    )
 }
 fn refine(k: &str, check: &CheckResult) -> String {
     kind(k).refine(check, true)
@@ -587,6 +593,7 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     assert!(w.added(&mut ws, true, true).unwrap().is_none(), "nothing added, nothing to say");
     use craft_anything_engine::questions::{self, AskedQuestion};
@@ -737,6 +744,7 @@ fn notes_worker(ws: &Workspace, run: &RebuildRun) -> Worker {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     }
 }
 
@@ -826,7 +834,13 @@ fn said_to_look(text: &str) -> Option<&'static str> {
 #[test]
 fn a_builder_that_cant_see_is_never_sent_to_a_picture() {
     let sees_only = |ws: &Workspace, k: &str, deep: bool, assets: bool, sees_pictures: bool| {
-        super::brief(kind(k).as_ref(), &BriefCx { ws, deep, ghidra: false, editor: None, assets, image_model: None, sees_pictures, sandboxed: false }, None)
+        let target_kind = kind(k);
+        let inspection = study::inspection_for(deep, &ws.manifest.target, target_kind.as_ref());
+        super::brief(
+            target_kind.as_ref(),
+            &BriefCx { ws, deep, ghidra: false, editor: None, assets, image_model: None, sees_pictures, sandboxed: false, inspection },
+            None,
+        )
     };
     let mut checked = 0;
     // Everything a sighted builder is sent, to show the guard's phrases are still what it's told.
@@ -1544,7 +1558,9 @@ mod typed_retries {
 #[test]
 fn games_get_the_mechanics_sheet_and_decompile_only_in_deep_mode() {
     let d = tempfile::tempdir().unwrap();
-    let ws = Workspace::create(d.path(), "Game", "Copy this game", TargetRef::Local { path: d.path().join("game.exe") }).unwrap();
+    let game = d.path().join("game.exe");
+    std::fs::write(&game, craft_anything_testkit::pe64_subsystem(2)).unwrap();
+    let ws = Workspace::create(d.path(), "Game", "Copy this game", TargetRef::Local { path: game }).unwrap();
     let deep = brief(&ws, "game", true, false, None, false, None);
     let clean = brief(&ws, "game", false, false, None, false, None);
     for b in [&deep, &clean] {
@@ -1710,7 +1726,17 @@ fn a_registered_kind_is_chosen_from_its_words_and_brings_its_checks() {
     assert_eq!(checks.iter().map(|c| c.id()).collect::<Vec<_>>(), ["outline"]);
     let b = super::brief(
         &SlidesKind,
-        &BriefCx { ws: &ws, deep: false, ghidra: false, editor: None, assets: false, image_model: None, sees_pictures: true, sandboxed: false },
+        &BriefCx {
+            ws: &ws,
+            deep: false,
+            ghidra: false,
+            editor: None,
+            assets: false,
+            image_model: None,
+            sees_pictures: true,
+            sandboxed: false,
+            inspection: craft_anything_engine::target::InspectionFamily::Unknown,
+        },
         None,
     );
     assert!(b.contains("What to build: a slide deck."), "{b}");
@@ -1850,6 +1876,7 @@ fn an_api_backend_builds_with_the_build_tools() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     w.attach(&ws).unwrap();
     // The model writes a file with the Build tools, then answers.
@@ -1902,7 +1929,17 @@ fn other_pages_of_the_same_site_are_picked_from_its_links() {
     // The brief mentions the other pages only when some were captured.
     let d = tempfile::tempdir().unwrap();
     let ws = Workspace::create(d.path(), "Shop", "Clone it", TargetRef::Website { url: "https://shop.example.com/".into() }).unwrap();
-    let cx = |ws| BriefCx { ws, deep: false, ghidra: false, editor: None, assets: false, image_model: None, sees_pictures: true, sandboxed: false };
+    let cx = |ws| BriefCx {
+        ws,
+        deep: false,
+        ghidra: false,
+        editor: None,
+        assets: false,
+        image_model: None,
+        sees_pictures: true,
+        sandboxed: false,
+        inspection: craft_anything_engine::target::InspectionFamily::Unknown,
+    };
     // #1590: and it always says how to run the site without Craft Anything.
     assert_eq!(kinds::WebsiteKind.brief_sections(&cx(&ws)), [kinds::website::HOW_TO_RUN]);
     std::fs::create_dir_all(ws.capture_dir()).unwrap();
@@ -2063,6 +2100,7 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let check = |round| w.run_checks(&ws, &SheetKind, round).unwrap().remove(0);
 
@@ -3649,6 +3687,7 @@ pub(crate) fn check_worker(ws: &Workspace, deep: bool) -> Worker {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
@@ -4417,7 +4456,17 @@ fn a_resumed_game_builder_hears_the_asset_choice_as_it_is_now() {
     let mut ws = Workspace::create(d.path(), "Game", "A snake game", TargetRef::None).unwrap();
     let game = kind("game");
     fn cx(ws: &Workspace, assets: bool) -> BriefCx<'_> {
-        BriefCx { ws, deep: false, ghidra: false, editor: None, assets, image_model: None, sees_pictures: true, sandboxed: false }
+        BriefCx {
+            ws,
+            deep: false,
+            ghidra: false,
+            editor: None,
+            assets,
+            image_model: None,
+            sees_pictures: true,
+            sandboxed: false,
+            inspection: craft_anything_engine::target::InspectionFamily::Unknown,
+        }
     }
     assert!(game.follow_up_sections(&cx(&ws, true)).is_empty(), "off and never used: nothing to say");
     // Turned on after the first build, with a key: the follow-up carries the asset note and budget.
@@ -4593,6 +4642,7 @@ fn preparing_the_builders_agent_does_not_lock_up() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let entry = crate::BackendEntry {
         config: crate::BackendConfig {
@@ -4640,6 +4690,7 @@ fn the_run_answers_the_builders_own_check_during_its_turn() {
         self_check: Some((Arc::new(SheetKind), 90.0)),
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let mut builder = ChecksItsWork { root: ws.root.clone(), asked: None, reply: None };
     let reply = w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4683,6 +4734,7 @@ fn a_stopped_build_answers_the_check_it_took() {
         self_check: Some((Arc::new(SheetKind), 90.0)),
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let asks = Inbox::new(self_check::asks_dir(&ws.root));
     let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the build", "", Vec::new(), false, None).unwrap();
@@ -4846,6 +4898,7 @@ fn decompiling_once_is_remembered_by_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let mut builder = Decompiles { events: Vec::new() };
     w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4915,6 +4968,7 @@ fn a_build_says_why_it_refused_a_tool_that_needs_consent() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let mut builder = AsksConsent::default();
     w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4939,6 +4993,258 @@ fn a_later_request_is_reminded_only_when_nothing_was_decompiled() {
     assert!(!needs_decompile_reminder(true, &reopened(&ws)), "decompiled in an earlier run");
     let none = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
     assert!(!needs_decompile_reminder(true, &none.manifest), "no program to decompile");
+}
+
+/// Clear `COMIMAGE_FLAGS_ILONLY` in a synthetic managed assembly so it parses as mixed-mode .NET.
+fn mixed_mode_managed_assembly() -> Vec<u8> {
+    let mut bytes = craft_anything_testkit::managed::managed_assembly(1);
+    let pe = craft_anything_formats::dotnet::pe::parse_pe(&bytes).unwrap();
+    let flags_offset = pe.rva_to_offset(pe.cli_directory.rva).unwrap() + 16;
+    let cleared = pe.cli.flags & !craft_anything_formats::dotnet::pe::COMIMAGE_FLAGS_ILONLY;
+    bytes[flags_offset..flags_offset + 4].copy_from_slice(&cleared.to_le_bytes());
+    bytes
+}
+
+struct CallsOneTool {
+    tool: &'static str,
+    input: Value,
+    finish_ok: Option<bool>,
+}
+
+impl CallsOneTool {
+    fn ok(tool: &'static str, input: Value) -> Self {
+        Self { tool, input, finish_ok: Some(true) }
+    }
+
+    fn failed(tool: &'static str, input: Value) -> Self {
+        Self { tool, input, finish_ok: Some(false) }
+    }
+}
+
+impl Conversation for CallsOneTool {
+    fn send(&mut self, _text: &str) {}
+    fn poll(&mut self) -> Vec<AgentEvent> {
+        let tool = format!("mcp__craft-anything__{}", self.tool);
+        let mut events = vec![AgentEvent::ToolStarted { call_id: "1".into(), tool: tool.clone(), input: self.input.clone() }];
+        if let Some(ok) = self.finish_ok {
+            events.push(AgentEvent::ToolFinished { call_id: "1".into(), tool, ok, summary: String::new(), evidence_id: None });
+        }
+        events.push(AgentEvent::TurnDone {
+            backend: "test".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            tokens_unknown: false,
+            cost_usd: None,
+            cost_is_estimate: false,
+        });
+        events
+    }
+    fn answer_consent(&mut self, _call_id: &str, _allow: bool) {}
+    fn stop(&mut self) {}
+    fn is_busy(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn deep_mode_tailors_study_prompts_and_decompiled_detection_by_target_kind() {
+    use craft_anything_engine::target::InspectionFamily;
+    use study::detect_local_inspection;
+
+    let d = tempfile::tempdir().unwrap();
+    let managed_il = d.path().join("Sample.dll");
+    let managed_mixed = d.path().join("Mixed.dll");
+    let jar = d.path().join("notes.jar");
+    let apk = d.path().join("notes.apk");
+    let asar = d.path().join("app.asar");
+    std::fs::write(&managed_il, craft_anything_testkit::managed::managed_assembly(1)).unwrap();
+    std::fs::write(&managed_mixed, mixed_mode_managed_assembly()).unwrap();
+    std::fs::write(&jar, craft_anything_testkit::java::notes_jar()).unwrap();
+    std::fs::write(&apk, craft_anything_testkit::android::notes_apk()).unwrap();
+    std::fs::write(&asar, craft_anything_testkit::electron::notes_app_asar()).unwrap();
+
+    // A native binary sitting beside a stray package.json must keep native inspection.
+    let native_with_pkg_dir = d.path().join("native-with-pkg");
+    std::fs::create_dir_all(&native_with_pkg_dir).unwrap();
+    let native_with_pkg = native_with_pkg_dir.join("MyNative.exe");
+    std::fs::write(&native_with_pkg, craft_anything_testkit::pe64_subsystem(2)).unwrap();
+    std::fs::write(native_with_pkg_dir.join("package.json"), r#"{"name":"docs-site"}"#).unwrap();
+
+    // An Electron runtime executable beside resources/app.asar uses JavaScript inspection.
+    let electron_dir = d.path().join("electron-app");
+    std::fs::create_dir_all(electron_dir.join("resources")).unwrap();
+    let electron_exe = electron_dir.join("MyApp.exe");
+    std::fs::write(&electron_exe, craft_anything_testkit::pe64_subsystem(2)).unwrap();
+    std::fs::write(electron_dir.join("resources/app.asar"), craft_anything_testkit::electron::notes_app_asar()).unwrap();
+
+    // A macOS Electron bundle (Notes.app/Contents/MacOS/Notes with Contents/Resources/app.asar)
+    // also classifies as JavaScript.
+    let macos_bundle = d.path().join("Notes.app");
+    std::fs::create_dir_all(macos_bundle.join("Contents/MacOS")).unwrap();
+    std::fs::create_dir_all(macos_bundle.join("Contents/Resources")).unwrap();
+    let macos_electron_exe = macos_bundle.join("Contents/MacOS/Notes");
+    std::fs::write(&macos_electron_exe, craft_anything_testkit::pe64_subsystem(2)).unwrap();
+    std::fs::write(macos_bundle.join("Contents/Resources/app.asar"), craft_anything_testkit::electron::notes_app_asar()).unwrap();
+
+    // A folder with package.json and no native program uses JavaScript inspection; a plain folder is Unknown.
+    let unpacked_js_dir = d.path().join("unpacked-js");
+    std::fs::create_dir_all(&unpacked_js_dir).unwrap();
+    std::fs::write(unpacked_js_dir.join("package.json"), r#"{"main":"main.js"}"#).unwrap();
+    let plain_folder = d.path().join("plain-folder");
+    std::fs::create_dir_all(&plain_folder).unwrap();
+    std::fs::write(plain_folder.join("readme.txt"), "just notes").unwrap();
+
+    // Missing / unloadable files never guess from extension: they stay Unknown.
+    let missing_jar = d.path().join("missing.jar");
+    let missing_apk = d.path().join("missing.apk");
+    let missing_exe = d.path().join("missing.exe");
+
+    assert_eq!(detect_local_inspection(&managed_il), InspectionFamily::Managed { il_only: true });
+    assert_eq!(detect_local_inspection(&managed_mixed), InspectionFamily::Managed { il_only: false });
+    assert_eq!(detect_local_inspection(&jar), InspectionFamily::Java);
+    assert_eq!(detect_local_inspection(&apk), InspectionFamily::Android);
+    assert_eq!(detect_local_inspection(&asar), InspectionFamily::JavaScript);
+    assert_eq!(detect_local_inspection(&native_with_pkg), InspectionFamily::Native);
+    assert_eq!(detect_local_inspection(&electron_exe), InspectionFamily::JavaScript);
+    assert_eq!(detect_local_inspection(&macos_electron_exe), InspectionFamily::JavaScript);
+    assert_eq!(detect_local_inspection(&unpacked_js_dir), InspectionFamily::JavaScript);
+    assert_eq!(detect_local_inspection(&plain_folder), InspectionFamily::Unknown);
+    assert_eq!(detect_local_inspection(&missing_jar), InspectionFamily::Unknown);
+    assert_eq!(detect_local_inspection(&missing_apk), InspectionFamily::Unknown);
+    assert_eq!(detect_local_inspection(&missing_exe), InspectionFamily::Unknown);
+
+    // Ghidra prep skips non-native, IL-only .NET, JS, folder and unknown targets.
+    let mut session = craft_anything_engine::testing::session();
+    session.settings.deep_mode = true;
+    let fake_ghidra = d.path().join("analyzeHeadless");
+    std::fs::write(&fake_ghidra, "").unwrap();
+    session.settings.engines.ghidra.install_dir = Some(fake_ghidra);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut ws = Workspace::create(d.path(), "Managed", "Rebuild it", TargetRef::Local { path: managed_il.clone() }).unwrap();
+    let mut w = Worker {
+        wake: Default::default(),
+        engine: Arc::new(Engine::new(session)),
+        tx,
+        stop: CancelToken::default(),
+        preview: Arc::default(),
+        seen: HashSet::new(),
+        inbox: Inbox::new(ws.inbox_dir()),
+        editor: None,
+        notes: Arc::default(),
+        feed: Arc::new(Mutex::new(feed::FeedLog::open(&ws))),
+        keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
+        kept_checks: Mutex::default(),
+        long_step: Default::default(),
+        spend: Default::default(),
+        gate: None,
+        assets: false,
+        usage: None,
+        self_check: None,
+        reset_progress_after_notes: false,
+        taken_in_turn: Vec::new(),
+        inspection: None,
+    };
+    assert!(w.prepare_ghidra(&managed_il, &ws.root, InspectionFamily::Managed { il_only: true }).is_none());
+    assert!(w.prepare_ghidra(&jar, &ws.root, InspectionFamily::Java).is_none());
+    assert!(w.prepare_ghidra(&apk, &ws.root, InspectionFamily::Android).is_none());
+    assert!(w.prepare_ghidra(&asar, &ws.root, InspectionFamily::JavaScript).is_none());
+    assert!(w.prepare_ghidra(&plain_folder, &ws.root, InspectionFamily::Unknown).is_none());
+    assert!(w.prepare_ghidra(&missing_jar, &ws.root, InspectionFamily::Unknown).is_none());
+
+    // Briefs and reminders are tailored per family; Unknown asks for general inspection without guessing.
+    let managed_brief = brief(&ws, "app", true, true, None, false, None);
+    assert!(
+        managed_brief.contains("managed_members_list (include_il=true)")
+            && managed_brief.contains("inspect the .NET assembly before you estimate anything")
+            && !managed_brief.contains("decompile the program before you estimate anything"),
+        "{managed_brief}"
+    );
+    let mixed_ws = Workspace::create(d.path(), "Mixed", "Rebuild it", TargetRef::Local { path: managed_mixed.clone() }).unwrap();
+    let mixed_brief = brief(&mixed_ws, "app", true, true, None, false, None);
+    assert!(
+        mixed_brief.contains("mixed-mode .NET program")
+            && mixed_brief.contains("managed_members_list (include_il=true)")
+            && mixed_brief.contains("native_function_pseudocode"),
+        "{mixed_brief}"
+    );
+    let folder_ws = Workspace::create(d.path(), "Folder", "Rebuild it", TargetRef::Local { path: plain_folder }).unwrap();
+    let folder_brief = brief(&folder_ws, "app", true, true, None, false, None);
+    assert!(folder_brief.contains("Its format isn't known up front") && folder_brief.contains("core_target_triage"), "{folder_brief}");
+
+    assert!(decompile_first(InspectionFamily::Managed { il_only: true }).contains("managed_members_list"));
+    assert!(decompile_first(InspectionFamily::Managed { il_only: false }).contains("native_function_pseudocode"));
+    assert!(decompile_first(InspectionFamily::Java).contains("java_method_show"));
+    assert!(decompile_first(InspectionFamily::Android).contains("android_method_show"));
+    assert!(decompile_first(InspectionFamily::JavaScript).contains("js_sources_restore"));
+    assert!(decompile_first(InspectionFamily::Unknown).contains("Its format isn't known up front"));
+
+    // Worker-level tracking on IL-only .NET: native pseudocode on a stub, Java tools,
+    // managed_members_list without IL, and failed qualifying calls must NOT mark inspected.
+    w.turn(&mut ws, &mut CallsOneTool::ok("native_function_pseudocode", json!({"function": "stub"})), "Build it.", true, None).unwrap();
+    assert!(!ws.manifest.decompiled, "native pseudocode on a stub must not mark an IL-only .NET target inspected");
+    w.turn(&mut ws, &mut CallsOneTool::ok("java_method_show", json!({})), "Build it.", true, None).unwrap();
+    assert!(!ws.manifest.decompiled, "Java tool must not mark a .NET target inspected");
+    w.turn(&mut ws, &mut CallsOneTool::ok("managed_members_list", json!({"include_il": false})), "Build it.", true, None).unwrap();
+    assert!(!ws.manifest.decompiled, "listing managed members without IL does not count");
+    w.turn(&mut ws, &mut CallsOneTool::failed("managed_members_list", json!({"include_il": true, "max_instructions": 0})), "Build it.", true, None).unwrap();
+    assert!(!ws.manifest.decompiled, "a failed qualifying tool call must not mark the project inspected");
+    w.turn(&mut ws, &mut CallsOneTool::ok("managed_members_list", json!({"include_il": "true"})), "Build it.", true, None).unwrap();
+    assert!(ws.manifest.decompiled, "reading managed IL (including normalized string \"true\") marks the IL-only .NET project inspected");
+
+    // Worker-level tracking on mixed-mode .NET: unrelated Java tool does not count, native pseudocode does.
+    let mut mixed_ws = mixed_ws;
+    w.turn(&mut mixed_ws, &mut CallsOneTool::ok("java_method_show", json!({})), "Build it.", true, None).unwrap();
+    assert!(!mixed_ws.manifest.decompiled, "Java tool must not mark a mixed-mode .NET target inspected");
+    w.turn(&mut mixed_ws, &mut CallsOneTool::ok("native_function_pseudocode", json!({"function": "entry"})), "Build it.", true, None).unwrap();
+    assert!(mixed_ws.manifest.decompiled, "native pseudocode marks a mixed-mode .NET target inspected");
+}
+
+#[test]
+fn clean_room_skips_target_inspection_on_brief_and_follow_up_turn() {
+    use craft_anything_engine::target::InspectionFamily;
+
+    let d = tempfile::tempdir().unwrap();
+    let app_dir = d.path().join("electron-target");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("package.json"), r#"{"main":"main.js"}"#).unwrap();
+    let target = TargetRef::Local { path: app_dir };
+    let app_kind = kind("app");
+
+    assert_eq!(study::inspection_for(false, &target, app_kind.as_ref()), InspectionFamily::Unknown);
+    assert_eq!(study::inspection_for(true, &target, app_kind.as_ref()), InspectionFamily::JavaScript);
+
+    let mut ws = Workspace::create(d.path(), "App", "Rebuild it", target).unwrap();
+    let clean_brief = brief(&ws, "app", false, true, None, false, None);
+    assert!(clean_brief.contains("Clean room") && !clean_brief.contains("js_sources_restore") && !clean_brief.contains("managed_members_list"));
+
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut w = Worker {
+        wake: Default::default(),
+        engine: Arc::new(Engine::new(craft_anything_engine::testing::session())),
+        tx,
+        stop: CancelToken::default(),
+        preview: Arc::default(),
+        seen: HashSet::new(),
+        inbox: Inbox::new(ws.inbox_dir()),
+        editor: None,
+        notes: Arc::default(),
+        feed: Arc::new(Mutex::new(feed::FeedLog::open(&ws))),
+        keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
+        kept_checks: Mutex::default(),
+        long_step: Default::default(),
+        spend: Default::default(),
+        gate: None,
+        assets: false,
+        usage: None,
+        self_check: None,
+        reset_progress_after_notes: false,
+        taken_in_turn: Vec::new(),
+        inspection: None,
+    };
+    w.turn(&mut ws, &mut CallsOneTool::ok("js_sources_restore", json!({})), "Follow-up request", false, Some("initial".into())).unwrap();
+    assert!(!ws.manifest.decompiled, "Clean room follow-up turn must not classify or mark local inspection");
+    w.turn(&mut ws, &mut CallsOneTool::ok("js_sources_restore", json!({})), "Deep follow-up", true, Some("initial".into())).unwrap();
+    assert!(ws.manifest.decompiled, "Deep follow-up turn classifies JS target and marks decompiled");
 }
 
 #[test]
@@ -5202,6 +5508,7 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let dir = notes::notes_dir(&ws.inbox_dir());
     notes::hand_over(&dir, 1, "make the header blue", None).unwrap();
@@ -5666,6 +5973,7 @@ fn a_session_left_on_another_computer_starts_a_new_one_from_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let first = resumed_elsewhere("THE BRIEF", &ws.manifest.last_reply, None);
     let reply = w.turn(&mut ws, &mut agent, "The person asks: make it blue", true, Some(first)).unwrap();
@@ -5726,6 +6034,7 @@ fn a_missing_session_with_nothing_to_start_from_is_said_plainly() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let e = w
         .turn_with_wait(&mut ws, &mut agent, "Carry on.", true, None, |_, _| panic!("a missing session without a fresh start must not be retried"))
@@ -5797,6 +6106,7 @@ fn the_builders_conversation_travels_with_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
     let adapter = KeepsSessions(store.path().to_path_buf());
     // No session yet, or one this computer doesn't have: nothing to keep, nothing said.
@@ -5879,6 +6189,7 @@ fn waiting_for_another_analysis(d: &Path, limit_secs: u64) -> (Worker, std::sync
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        inspection: None,
     };
 
     // Another process is already analysing this program: a fresh lock beside its project.
@@ -5894,7 +6205,8 @@ fn waiting_for_another_analysis(d: &Path, limit_secs: u64) -> (Worker, std::sync
 fn a_build_says_when_it_waits_for_an_analysis_started_earlier() {
     let d = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
     let (w, rx, ws, program) = waiting_for_another_analysis(d.path(), 3);
-    let done = w.prepare_ghidra(&program, &ws.root).expect("deep mode with Ghidra prepares the analysis");
+    let done =
+        w.prepare_ghidra(&program, &ws.root, craft_anything_engine::target::InspectionFamily::Native).expect("deep mode with Ghidra prepares the analysis");
     let _ = done.recv_timeout(Duration::from_secs(30));
     let said: Vec<String> = rx
         .try_iter()
@@ -5912,7 +6224,8 @@ fn a_build_says_when_it_waits_for_an_analysis_started_earlier() {
 fn deleting_the_project_stops_its_analysis() {
     let d = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
     let (w, _rx, ws, program) = waiting_for_another_analysis(d.path(), 600);
-    let done = w.prepare_ghidra(&program, &ws.root).expect("deep mode with Ghidra prepares the analysis");
+    let done =
+        w.prepare_ghidra(&program, &ws.root, craft_anything_engine::target::InspectionFamily::Native).expect("deep mode with Ghidra prepares the analysis");
     assert!(done.recv_timeout(Duration::from_secs(3)).is_err(), "the analysis goes on while the project is there");
     ws.delete().unwrap();
     let ended = done.recv_timeout(Duration::from_secs(20)).expect("deleting the project stopped the analysis");
@@ -5925,9 +6238,9 @@ fn a_study_leaves_ghidra_off_once_the_person_stopped_it() {
     let d = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
     let (w, _rx, ws, program) = waiting_for_another_analysis(d.path(), 600);
     craft_anything_engine::tools::deep::stop_for(&ws.root).unwrap();
-    assert!(w.prepare_ghidra(&program, &ws.root).is_none(), "stopped, so not started");
+    assert!(w.prepare_ghidra(&program, &ws.root, craft_anything_engine::target::InspectionFamily::Native).is_none(), "stopped, so not started");
     craft_anything_engine::tools::deep::resume(&ws.root).unwrap();
-    let done = w.prepare_ghidra(&program, &ws.root).expect("a new request lets it run");
+    let done = w.prepare_ghidra(&program, &ws.root, craft_anything_engine::target::InspectionFamily::Native).expect("a new request lets it run");
     ws.delete().unwrap();
     assert!(done.recv_timeout(Duration::from_secs(20)).is_ok_and(|r| r.is_err()), "ends with the project");
 }
@@ -5977,6 +6290,7 @@ fn a_later_run_opens_the_projects_program_again_for_the_builder() {
             self_check: None,
             reset_progress_after_notes: false,
             taken_in_turn: Vec::new(),
+            inspection: None,
         };
         w.reopen_target(&mut ws, app.as_ref(), true, deep).unwrap();
         assert!(w.engine.session().shared_targets().is_empty(), "a builder over SSH isn't handed this computer's targets");

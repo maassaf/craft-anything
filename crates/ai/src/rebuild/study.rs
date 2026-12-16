@@ -2,11 +2,54 @@
 //! Ghidra's analysis in Deep mode) and write the notes the builder reads.
 
 use super::*;
+use craft_anything_engine::target::{InspectionFamily, Target, TargetKind as EngineTargetKind};
+
+fn packaged_js(root: &Path) -> bool {
+    root.join("resources/app.asar").is_file() || root.join("package.json").is_file()
+}
+
+/// Classify the located program or folder so Deep-mode study, prompts and decompiled tracking
+/// match its runtime. Always decides from the loaded [`Target`] first; a file name (`package.json`
+/// or `resources/app.asar`) only hints when loading gives a folder or an Electron runtime wrapper,
+/// and a load failure returns [`InspectionFamily::Unknown`] rather than guessing from the extension.
+pub(super) fn detect_local_inspection(program: &Path) -> InspectionFamily {
+    let Ok(target) = Target::load(program) else {
+        return InspectionFamily::Unknown;
+    };
+    let family = target.inspection_family();
+    if family == InspectionFamily::Native && is_electron_runtime(program) {
+        return InspectionFamily::JavaScript;
+    }
+    if target.kind == EngineTargetKind::Directory && packaged_js(program) {
+        return InspectionFamily::JavaScript;
+    }
+    family
+}
+
+/// Classify `target` for Deep mode; Clean room never inspects or reads the original target.
+pub(super) fn inspection_for_target(deep: bool, target: &TargetRef, studies_folder: bool) -> InspectionFamily {
+    if !deep {
+        return InspectionFamily::Unknown;
+    }
+    let TargetRef::Local { path } = target else {
+        return InspectionFamily::Unknown;
+    };
+    let (program, _) = locate(path, studies_folder);
+    detect_local_inspection(&program)
+}
+
+pub(super) fn inspection_for(deep: bool, target: &TargetRef, kind: &dyn TargetKind) -> InspectionFamily {
+    inspection_for_target(deep, target, kind.studies_folder())
+}
 
 /// An Electron program is the Chromium and Node runtime, and analysing that takes hours: the app's
-/// own logic is the JavaScript in `resources/app.asar` beside it, which the study maps (#947).
+/// own logic is the JavaScript in `resources/app.asar` beside it (or `Contents/Resources/app.asar`
+/// inside a macOS `.app` bundle), which the study maps (#947).
 pub(super) fn is_electron_runtime(program: &Path) -> bool {
-    program.parent().is_some_and(|dir| dir.join("resources/app.asar").is_file())
+    program.parent().is_some_and(|dir| {
+        dir.join("resources/app.asar").is_file()
+            || (dir.file_name().is_some_and(|name| name == "MacOS") && dir.parent().is_some_and(|contents| contents.join("Resources/app.asar").is_file()))
+    })
 }
 
 /// Whether runtime study may start the program: only one this computer can start. A Windows `.exe`
@@ -117,7 +160,8 @@ impl Worker {
                     )?;
                     notes.push_str(&format!("\n## Ghidra\n\nNo program was found in {}, so Ghidra couldn't be used.\n", path.display()));
                 }
-                if let Some(done) = self.prepare_ghidra(&program, &ws.root) {
+                let inspection = detect_local_inspection(&program);
+                if let Some(done) = self.prepare_ghidra(&program, &ws.root, inspection) {
                     // Deep mode always waits for Ghidra: the builder then decompiles with it straight away.
                     let started = std::time::Instant::now();
                     // One line: the app's progress card shows how long it has been going.
@@ -327,9 +371,10 @@ impl Worker {
     /// rather than starting another), and it carries on if the person pauses, so nothing is lost.
     /// It stops once `project` is deleted or the person stops it, and isn't started for a project
     /// it was stopped for until a new request (#948).
-    pub(super) fn prepare_ghidra(&self, program: &Path, project: &Path) -> Option<Receiver<Result<(), String>>> {
-        // A folder (nothing in it recognised as the program) isn't something Ghidra can open.
-        if !program.is_file() || is_electron_runtime(program) || craft_anything_engine::tools::deep::stopped(project) {
+    pub(super) fn prepare_ghidra(&self, program: &Path, project: &Path, inspection: InspectionFamily) -> Option<Receiver<Result<(), String>>> {
+        // Skip folders and targets Ghidra doesn't apply to (Electron/JS, IL-only .NET,
+        // Java/Android bytecode, or unknown/unloadable targets).
+        if !program.is_file() || !inspection.uses_ghidra() || craft_anything_engine::tools::deep::stopped(project) {
             return None;
         }
         let settings = {

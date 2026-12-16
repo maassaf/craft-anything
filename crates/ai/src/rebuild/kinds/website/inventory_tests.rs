@@ -9,7 +9,17 @@ fn workspace() -> (tempfile::TempDir, Workspace) {
 
 fn brief(ws: &Workspace) -> String {
     WebsiteKind
-        .brief_sections(&BriefCx { ws, deep: false, ghidra: false, editor: None, assets: false, image_model: None, sees_pictures: true, sandboxed: false })
+        .brief_sections(&BriefCx {
+            ws,
+            deep: false,
+            ghidra: false,
+            editor: None,
+            assets: false,
+            image_model: None,
+            sees_pictures: true,
+            sandboxed: false,
+            inspection: craft_anything_engine::target::InspectionFamily::Unknown,
+        })
         .join("\n")
 }
 

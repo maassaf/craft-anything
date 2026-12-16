@@ -58,7 +58,7 @@ impl TargetKind for AppKind {
             return s;
         }
         if cx.deep && matches!(cx.ws.manifest.target, TargetRef::Local { .. }) {
-            s.push(decompile_note(false, cx.ghidra).trim_start().to_string());
+            s.push(decompile_note(false, cx.ghidra, cx.inspection).trim_start().to_string());
             s.push(mechanics::MECHANICS_CONTRACT.to_string());
         }
         // A console program is compared by its runs, not pictured; one with no runs to compare
