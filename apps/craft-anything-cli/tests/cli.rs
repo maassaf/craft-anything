@@ -600,3 +600,69 @@ fn uninstall_text_shows_why_a_client_blocks_it_and_the_fix() {
     }
     assert_eq!(std::fs::read(cursor.join("mcp.json")).unwrap(), [0xffu8, 0xfe, 0x00]);
 }
+
+/// `setup --client hermes` writes no static server when a Craft Hermes backend runs over ACP, and
+/// removes the entry that an older setup wrote: Craft gives Hermes its server in each session (#2840).
+#[test]
+fn setup_gives_hermes_over_acp_no_static_server() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let hermes = home.path().join("HERMES_HOME");
+    std::fs::create_dir_all(&hermes).unwrap();
+    let yaml = hermes.join("config.yaml");
+    std::fs::write(&yaml, "mcp_servers:\n  other:\n    command: other-server\n").unwrap();
+    let setup = || {
+        let mut p = Process::new(env!("CARGO_BIN_EXE_craft-anything-cli"))
+            .args(["setup", "--client", "hermes", "--yes", "--no-skill", "--format", "text"])
+            .env("CRAFT_ANYTHING_CONFIG_DIR", &config)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path());
+        // Every client location the host reads from the environment stays inside the temporary home.
+        for k in craft_anything_setup::clients::ENV_KEYS {
+            p = p.env(k, home.path().join(k));
+        }
+        p.timeout(Duration::from_secs(60)).run().unwrap()
+    };
+
+    let out = setup();
+    assert!(out.success, "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(std::fs::read_to_string(&yaml).unwrap().contains("craft-anything-cli"), "one-shot Hermes needs the static entry");
+
+    std::fs::write(config.join("config.toml"), "[[ai.backends]]\nname = \"Hermes\"\nkind = \"agent_cli\"\nmodel = \"hermes\"\nacp = true\n").unwrap();
+    let out = setup();
+    assert!(out.success, "{}", String::from_utf8_lossy(&out.stdout));
+    let after = std::fs::read_to_string(&yaml).unwrap();
+    assert!(!after.contains("craft-anything") && after.contains("other-server"), "{after}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("own server in each ACP session") && text.contains("so it is removed"), "the text output says why: {text}");
+}
+
+/// With a Hermes AI over ACP and a one-shot one on the same profile, setup keeps the static entry
+/// that the one-shot AI needs and warns about the clash with both names (#2840).
+#[test]
+fn setup_keeps_the_hermes_entry_for_a_one_shot_ai_beside_an_acp_one() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(home.path().join("HERMES_HOME")).unwrap();
+    let yaml = home.path().join("HERMES_HOME").join("config.yaml");
+    std::fs::write(
+        config.join("config.toml"),
+        "[[ai.backends]]\nname = \"Live\"\nkind = \"agent_cli\"\nmodel = \"hermes\"\nacp = true\n\n[[ai.backends]]\nname = \"Batch\"\nkind = \"agent_cli\"\nmodel = \"hermes\"\n",
+    )
+    .unwrap();
+    let mut p = Process::new(env!("CARGO_BIN_EXE_craft-anything-cli"))
+        .args(["setup", "--client", "hermes", "--yes", "--no-skill"])
+        .env("CRAFT_ANYTHING_CONFIG_DIR", &config)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path());
+    for k in craft_anything_setup::clients::ENV_KEYS {
+        p = p.env(k, home.path().join(k));
+    }
+    let out = p.timeout(Duration::from_secs(60)).run().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.success, "{err}");
+    assert!(std::fs::read_to_string(&yaml).unwrap().contains("craft-anything-cli"), "the one-shot AI keeps its server");
+    assert!(err.contains("\"Live\"") && err.contains("\"Batch\""), "{err}");
+}

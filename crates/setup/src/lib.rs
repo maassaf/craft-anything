@@ -6,7 +6,7 @@
 //! ```no_run
 //! use craft_anything_setup::*;
 //! let host = Host::current();
-//! let req = PlanRequest { clients: vec!["codex".into()], all_detected: false, command: default_command()?, include_skill: true };
+//! let req = PlanRequest { clients: vec!["codex".into()], all_detected: false, command: default_command()?, include_skill: true, session_server: Vec::new() };
 //! let plan = plan(&host, &req)?;      // read-only; print it for --dry-run
 //! if !plan.blocked { let report = apply(&plan); }
 //! # Ok::<(), craft_anything_evidence::ToolError>(())

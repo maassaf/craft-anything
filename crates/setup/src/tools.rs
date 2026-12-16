@@ -94,7 +94,13 @@ pub struct DoctorParams {
 pub struct NoParams {}
 
 fn the_plan(p: &SetupParams) -> Result<crate::Plan, ToolError> {
-    let req = PlanRequest { clients: p.clients.clone(), all_detected: p.all_detected, command: crate::default_command()?, include_skill: p.skill };
+    let req = PlanRequest {
+        clients: p.clients.clone(),
+        all_detected: p.all_detected,
+        command: crate::default_command()?,
+        include_skill: p.skill,
+        session_server: Vec::new(),
+    };
     crate::plan(&Host::current(), &req)
 }
 

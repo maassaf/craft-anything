@@ -40,6 +40,7 @@ fn req(fx: &Fx, clients: &[&str]) -> PlanRequest {
         all_detected: clients.is_empty(),
         command: vec![fx.cli.display().to_string(), "mcp".into()],
         include_skill: true,
+        session_server: Vec::new(),
     }
 }
 
@@ -125,6 +126,82 @@ fn full_setup_preserves_comments_backs_up_and_is_idempotent() {
     assert_eq!(hermes, HERMES);
     assert!(!h.join(".agents/skills/craft-anything/SKILL.md").exists());
     assert_eq!(uninstall(&fx.host).status, "nothing_to_remove");
+}
+
+/// Hermes run over ACP gets our server from Craft in each session, and a static entry hides it
+/// behind a server that does not connect there (#2840). Setup adds no entry, removes one it wrote
+/// before, keeps the other servers and comments, and still installs the skill.
+#[test]
+fn hermes_over_acp_gets_no_static_entry_and_loses_an_old_one() {
+    let fx = fixture();
+    let h = &fx.host.home;
+    let cfg = h.join(".hermes/config.yaml");
+    let acp = |fx: &Fx| PlanRequest { session_server: vec!["hermes".into()], ..req(fx, &["hermes"]) };
+
+    let p = plan(&fx.host, &acp(&fx)).unwrap();
+    assert_eq!(p.actions[0].action, ActionKind::AlreadyCurrent, "{:?}", p.actions);
+    assert_eq!(apply(&p).status, "configured", "the skill is still installed");
+    assert_eq!(read(&cfg), HERMES, "no static entry is added");
+    assert!(h.join(".hermes/skills/craft-anything/SKILL.md").exists());
+
+    // An entry that an older setup wrote is removed.
+    assert_eq!(apply(&plan(&fx.host, &req(&fx, &["hermes"])).unwrap()).status, "configured");
+    assert!(read(&cfg).contains("craft-anything-cli"));
+    let p = plan(&fx.host, &acp(&fx)).unwrap();
+    assert_eq!(p.actions[0].action, ActionKind::Update, "{:?}", p.actions);
+    assert_eq!(apply(&p).status, "configured");
+    let hermes = read(&cfg);
+    assert!(!hermes.contains("craft-anything") && hermes.contains("# friend") && hermes.contains("other-server"), "{hermes}");
+    assert_eq!(plan(&fx.host, &acp(&fx)).unwrap().change_count(), 0);
+
+    // An entry of another program under our name is left alone.
+    let theirs = format!("{HERMES}  craft-anything:\n    command: npx\n");
+    std::fs::write(&cfg, &theirs).unwrap();
+    assert_eq!(apply(&plan(&fx.host, &acp(&fx)).unwrap()).status, "unchanged");
+    assert_eq!(read(&cfg), theirs);
+}
+
+/// An entry that reads as ours but can't be cut out in place (an escaped key) blocks setup for
+/// Hermes over ACP, with a fix to do by hand, instead of a success that leaves it there.
+#[test]
+fn hermes_over_acp_blocks_on_an_entry_it_cannot_remove() {
+    let fx = fixture();
+    let cfg = fx.host.home.join(".hermes/config.yaml");
+    let escaped = format!("mcp_servers:\n  \"\\x63raft-anything\":\n    command: {:?}\n    args: [\"mcp\"]\n", fx.cli.display().to_string());
+    std::fs::write(&cfg, &escaped).unwrap();
+    let p = plan(&fx.host, &PlanRequest { session_server: vec!["hermes".into()], ..req(&fx, &["hermes"]) }).unwrap();
+    assert!(p.blocked, "{:?}", p.actions);
+    assert_eq!(p.actions[0].action, ActionKind::Invalid);
+    assert!(p.actions[0].remediation.as_deref().is_some_and(|r| r.contains("by hand")), "{:?}", p.actions);
+    assert_eq!(apply(&p).status, "blocked");
+    assert_eq!(read(&cfg), escaped);
+}
+
+/// Doctor does not ask for a static entry for Hermes run over ACP, and warns when one is there
+/// beside the server Craft gives it in each session (#2840).
+#[test]
+fn doctor_warns_about_a_static_entry_for_hermes_over_acp() {
+    let fx = fixture();
+    let check = |session_server: Vec<String>| {
+        let req = DoctorRequest {
+            clients: vec!["hermes".into()],
+            cli_path: Some(fx.cli.clone()),
+            self_test: false,
+            engines: false,
+            session_server,
+            ..Default::default()
+        };
+        doctor(&fx.host, &req).checks.into_iter().find(|c| c.name == "registration:hermes").unwrap()
+    };
+    let acp = || vec!["hermes".to_string()];
+    assert_eq!(check(vec![]).status, CheckStatus::Fail, "without ACP, Hermes needs the entry");
+    assert_eq!(check(acp()).status, CheckStatus::Ok);
+
+    assert_eq!(apply(&plan(&fx.host, &req(&fx, &["hermes"])).unwrap()).status, "configured");
+    assert_eq!(check(vec![]).status, CheckStatus::Ok);
+    let clash = check(acp());
+    assert_eq!(clash.status, CheckStatus::Warn, "{clash:?}");
+    assert!(clash.remediation.as_deref().is_some_and(|r| r.contains("setup --client hermes")), "{clash:?}");
 }
 
 #[test]

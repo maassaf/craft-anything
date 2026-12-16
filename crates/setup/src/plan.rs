@@ -18,6 +18,10 @@ pub struct PlanRequest {
     pub command: Vec<String>,
     /// Also install the skill into each selected client's skills folder.
     pub include_skill: bool,
+    /// Clients that Craft starts over ACP and gives its own server in each session (#2840). A
+    /// static entry in their config is a second server with the same tools that does not connect
+    /// in those sessions, so setup adds none and removes one that it wrote before.
+    pub session_server: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -222,6 +226,72 @@ pub fn inspect_client(c: &Client, command: &[String]) -> Action {
     a
 }
 
+/// Inspect a client that gets our server from Craft in each session: it must not keep a static
+/// entry. An entry that we wrote is removed; an entry of another program is left alone.
+fn inspect_session_client(c: &Client) -> Action {
+    let mut a = Action {
+        client: c.id.into(),
+        display: c.display.into(),
+        path: c.config.clone(),
+        action: ActionKind::AlreadyCurrent,
+        backup: None,
+        preview: String::new(),
+        reason: Some(format!("Craft gives {} its own server in each ACP session, so no static entry is needed.", c.display)),
+        remediation: None,
+        old_text: None,
+        new_text: None,
+        client_def: Some(c.clone()),
+    };
+    let text = match read_text(&c.config) {
+        Ok(Some(t)) => t,
+        Ok(None) => return a,
+        Err(e) => {
+            a.action = ActionKind::Invalid;
+            a.reason = Some(e.reason(&c.config));
+            a.remediation = Some(e.fix(&c.config, "run setup again"));
+            return a;
+        }
+    };
+    let owned = match config::read_entry(c, &text) {
+        Ok(e) => e.is_some_and(|e| is_owned_entry(&e)),
+        Err(e) => {
+            a.action = ActionKind::Invalid;
+            a.reason = Some(format!("{} can't be read as {:?}: {e}", c.config.display(), c.format));
+            a.remediation = Some(format!("Fix or move {} (it was left untouched), then run setup again.", c.config.display()));
+            return a;
+        }
+    };
+    if !owned {
+        a.old_text = Some(text);
+        return a;
+    }
+    match config::remove_entry(c, &text) {
+        Ok(Some(new)) => {
+            a.reason = Some(format!(
+                "Craft gives {} its own server in each ACP session. The static \"{SERVER_NAME}\" entry does not connect there and hides it, so it is removed.",
+                c.display
+            ));
+            a.preview = preview(&text, &new);
+            a.action = ActionKind::Update;
+            a.backup = Some(backup_path(&c.config));
+            a.old_text = Some(text);
+            a.new_text = Some(new);
+        }
+        // The entry reads as ours but can't be cut out in place (an escaped key, say).
+        Ok(None) => {
+            a.action = ActionKind::Invalid;
+            a.reason = Some(format!("The static \"{SERVER_NAME}\" entry in {} can't be removed in place.", c.config.display()));
+            a.remediation = Some(format!("Remove the \"{SERVER_NAME}\" entry from {} by hand, then run setup again.", c.config.display()));
+        }
+        Err(e) => {
+            a.action = ActionKind::Invalid;
+            a.reason = Some(format!("Can't remove the static \"{SERVER_NAME}\" entry from {}: {e}", c.config.display()));
+            a.remediation = Some("Remove it by hand, or fix the file and run setup again.".into());
+        }
+    }
+    a
+}
+
 /// Work out what setup would change. Nothing is written.
 pub fn plan(host: &Host, req: &PlanRequest) -> Result<Plan, ToolError> {
     if req.command.is_empty() {
@@ -260,7 +330,12 @@ pub fn plan(host: &Host, req: &PlanRequest) -> Result<Plan, ToolError> {
         }
         owned
     };
-    let actions: Vec<Action> = selected.iter().map(|c| inspect_client(c, &req.command)).collect();
+    let actions: Vec<Action> = selected
+        .iter()
+        .map(|c| {
+            if c.format != Format::Manual && req.session_server.iter().any(|id| c.is(id)) { inspect_session_client(c) } else { inspect_client(c, &req.command) }
+        })
+        .collect();
     let blocked = actions.iter().any(|a| a.action == ActionKind::Invalid);
     if blocked {
         notes.push("Some configuration files can't be read safely, so nothing will be changed. Fix them and run setup again.".into());
@@ -428,7 +503,21 @@ fn write_one(a: &Action, c: &Client, new: &str, write: Writer<'_>) -> Result<(),
         craft_anything_platform::backup_once(&a.path, &backup_path(&a.path)).map_err(|e| (e, false))?;
     }
     write(&a.path, new.as_bytes()).map_err(|e| (e, true))?;
+    // A planned text without our entry is a removal (a client that gets our server per session).
+    if matches!(config::read_entry(c, new), Ok(None)) {
+        return verify_removed(c, &a.path).map_err(|e| (e, true));
+    }
     verify(c, &a.path, &a.client_desired()).map_err(|e| (e, true))
+}
+
+/// Re-read `path` and check that it parses and holds no entry of ours.
+fn verify_removed(c: &Client, path: &Path) -> Result<(), ToolError> {
+    let text = std::fs::read_to_string(path).map_err(|e| ToolError::io(path.display(), e))?;
+    match config::read_entry(c, &text) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(ToolError::new(ErrorCode::FileError, format!("{} still has the \"{SERVER_NAME}\" entry.", path.display()))),
+        Err(e) => Err(ToolError::new(ErrorCode::FileError, format!("{} no longer parses: {e}", path.display()))),
+    }
 }
 
 impl Action {

@@ -26,7 +26,13 @@ fn qoder_config_dir_override_moves_skills_with_settings() {
     assert_eq!(qoder.config, custom_qoder.join("settings.json"));
     assert_eq!(qoder.skills_dir, custom_qoder.join("skills"));
 
-    let req = PlanRequest { clients: vec!["qoder".into()], all_detected: false, command: vec![cli.display().to_string(), "mcp".into()], include_skill: true };
+    let req = PlanRequest {
+        clients: vec!["qoder".into()],
+        all_detected: false,
+        command: vec![cli.display().to_string(), "mcp".into()],
+        include_skill: true,
+        session_server: Vec::new(),
+    };
     let p = plan(&host, &req).expect("plan qoder");
     assert!(!p.blocked, "{:?}", p.actions);
     assert_eq!(p.skills.len(), 1);
@@ -37,7 +43,10 @@ fn qoder_config_dir_override_moves_skills_with_settings() {
     assert!(custom_qoder.join("skills").join("craft-anything").join("SKILL.md").is_file());
     assert!(!home.join(".qoder").exists(), "default ~/.qoder must not be created when QODER_CONFIG_DIR is set");
 
-    let doc = doctor(&host, &DoctorRequest { clients: vec!["qoder".into()], cli_path: Some(cli), extra: Vec::new(), self_test: false, engines: false });
+    let doc = doctor(
+        &host,
+        &DoctorRequest { clients: vec!["qoder".into()], cli_path: Some(cli), extra: Vec::new(), self_test: false, engines: false, session_server: Vec::new() },
+    );
     assert!(doc.healthy, "{:?}", doc.checks);
     let skill_check_name = format!("skill:{}", custom_qoder.join("skills").display());
     assert!(

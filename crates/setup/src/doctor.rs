@@ -1,7 +1,7 @@
 //! `doctor`: read-only health checks for the install, app registrations, skills, engines and the
 //! MCP server itself.
 
-use crate::clients::{Format, Host, clients, entry_command, is_owned_entry};
+use crate::clients::{Client, Format, Host, SERVER_NAME, clients, entry_command, is_owned_entry};
 use crate::config;
 use crate::skill::{self, SkillState};
 use serde::{Deserialize, Serialize};
@@ -50,11 +50,14 @@ pub struct DoctorRequest {
     pub self_test: bool,
     /// Look for optional analysis engines.
     pub engines: bool,
+    /// Clients that Craft starts over ACP and gives its own server in each session (#2840): they
+    /// are healthy without a static entry, and a static entry clashes with that server.
+    pub session_server: Vec<String>,
 }
 
 impl Default for DoctorRequest {
     fn default() -> Self {
-        DoctorRequest { clients: Vec::new(), cli_path: None, extra: Vec::new(), self_test: true, engines: true }
+        DoctorRequest { clients: Vec::new(), cli_path: None, extra: Vec::new(), self_test: true, engines: true, session_server: Vec::new() }
     }
 }
 
@@ -118,6 +121,10 @@ pub fn doctor(host: &Host, req: &DoctorRequest) -> DoctorReport {
             skill_dirs.push(c.skills_dir.clone());
         }
         let setup_cmd = format!("craft-anything-cli setup --client {}", c.id);
+        if req.session_server.iter().any(|id| c.is(id)) {
+            checks.push(session_server_check(c, name, &setup_cmd));
+            continue;
+        }
         let text = match crate::plan::read_text(&c.config) {
             Ok(Some(t)) => t,
             Ok(None) => {
@@ -193,6 +200,37 @@ pub fn doctor(host: &Host, req: &DoctorRequest) -> DoctorReport {
     checks.extend(req.extra.iter().cloned());
     let healthy = !checks.iter().any(|c| c.status == CheckStatus::Fail);
     DoctorReport { healthy, checks }
+}
+
+/// The registration check of a client that gets our server from Craft in each ACP session.
+fn session_server_check(c: &Client, name: String, setup_cmd: &str) -> Check {
+    let entry = match crate::plan::read_text(&c.config) {
+        Ok(None) => None,
+        Ok(Some(text)) => match config::read_entry(c, &text) {
+            Ok(e) => e,
+            Err(e) => {
+                return Check::new(name, CheckStatus::Fail, format!("{} can't be parsed: {e}", c.config.display()))
+                    .fix(format!("Fix {} by hand; setup won't edit a file it can't read.", c.config.display()));
+            }
+        },
+        Err(e) => return Check::new(name, CheckStatus::Fail, e.reason(&c.config)).fix(e.fix(&c.config, &format!("run {setup_cmd}"))),
+    };
+    let Some(e) = entry else {
+        return Check::new(name, CheckStatus::Ok, format!("Craft gives {} its own server in each ACP session.", c.display));
+    };
+    let clash = Check::new(
+        name,
+        CheckStatus::Warn,
+        format!(
+            "{} has a static \"{SERVER_NAME}\" entry beside the server Craft gives it in each ACP session. The static entry does not connect there, and the model calls it first.",
+            c.display
+        ),
+    );
+    if is_owned_entry(&e) {
+        clash.fix(format!("{setup_cmd} (removes it)"))
+    } else {
+        clash.fix(format!("Remove the \"{SERVER_NAME}\" entry from {}.", c.config.display()))
+    }
 }
 
 /// One check per optional engine; for Ghidra, the state from the one status verdict (usable,

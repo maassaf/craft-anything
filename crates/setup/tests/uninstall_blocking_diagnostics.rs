@@ -34,8 +34,11 @@ fn uninstall_reports_remove_refusal_instead_of_add_entry_failure_on_multiline_fl
     let cursor_cfg = dir.path().join(".cursor").join("mcp.json");
     std::fs::create_dir_all(cursor_cfg.parent().expect("cursor dir")).expect("create cursor dir");
     std::fs::write(&cursor_cfg, "{\"mcpServers\": {\"other\": {\"command\": \"npx\", \"args\": [\"keep\"]}}}\n").expect("write cursor");
-    let p_cursor =
-        plan(&host, &PlanRequest { clients: vec!["cursor".into()], all_detected: false, command: cmd.clone(), include_skill: true }).expect("plan cursor");
+    let p_cursor = plan(
+        &host,
+        &PlanRequest { clients: vec!["cursor".into()], all_detected: false, command: cmd.clone(), include_skill: true, session_server: Vec::new() },
+    )
+    .expect("plan cursor");
     assert_eq!(apply(&p_cursor).status, "configured");
     let cursor_before = std::fs::read_to_string(&cursor_cfg).expect("read cursor before");
     let shared_skill = host.shared_skills().join("craft-anything/SKILL.md");
@@ -120,8 +123,11 @@ fn uninstall_and_plan_distinguish_invalid_utf8_io_errors_and_malformed_syntax() 
     std::fs::create_dir_all(cursor_utf8.parent().expect("cursor dir")).expect("mkdir");
     std::fs::write(&cursor_utf8, [0xffu8, 0xfe, 0x00]).expect("write invalid utf8");
 
-    let p_utf8 =
-        plan(&host_utf8, &PlanRequest { clients: vec!["cursor".into()], all_detected: false, command: cmd_utf8, include_skill: false }).expect("plan utf8");
+    let p_utf8 = plan(
+        &host_utf8,
+        &PlanRequest { clients: vec!["cursor".into()], all_detected: false, command: cmd_utf8, include_skill: false, session_server: Vec::new() },
+    )
+    .expect("plan utf8");
     assert!(p_utf8.blocked);
     let pa = &p_utf8.actions[0];
     assert_eq!(pa.action, ActionKind::Invalid);
@@ -129,7 +135,10 @@ fn uninstall_and_plan_distinguish_invalid_utf8_io_errors_and_malformed_syntax() 
     let fix = words(pa.remediation.as_deref(), &cursor_utf8);
     assert!(fix.contains("UTF-8") && fix.contains("where it is") && !fix.contains("permissions"), "{fix}");
 
-    let d_utf8 = doctor(&host_utf8, &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false });
+    let d_utf8 = doctor(
+        &host_utf8,
+        &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false, session_server: Vec::new() },
+    );
     let dc_utf8 = d_utf8.checks.iter().find(|c| c.name == "registration:cursor").expect("doctor cursor utf8 check");
     assert_eq!(dc_utf8.status, CheckStatus::Fail);
     assert_eq!(words(Some(&dc_utf8.message), &cursor_utf8), "Can't read <path>: the file is not valid UTF-8");
@@ -150,13 +159,18 @@ fn uninstall_and_plan_distinguish_invalid_utf8_io_errors_and_malformed_syntax() 
     let cursor_dir = dir_io.path().join(".cursor").join("mcp.json");
     std::fs::create_dir_all(&cursor_dir).expect("create directory at config path");
 
-    let p_io = plan(&host_io, &PlanRequest { clients: vec!["cursor".into()], all_detected: false, command: cmd_io, include_skill: false }).expect("plan io");
+    let p_io =
+        plan(&host_io, &PlanRequest { clients: vec!["cursor".into()], all_detected: false, command: cmd_io, include_skill: false, session_server: Vec::new() })
+            .expect("plan io");
     assert!(p_io.blocked);
     assert_eq!(words(p_io.actions[0].reason.as_deref(), &cursor_dir), "Can't read <path>: it is a folder, not a config file");
     let fix = words(p_io.actions[0].remediation.as_deref(), &cursor_dir);
     assert!(fix.contains("not a folder") && fix.contains("setup") && !fix.contains("permissions"), "{fix}");
 
-    let d_io = doctor(&host_io, &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false });
+    let d_io = doctor(
+        &host_io,
+        &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false, session_server: Vec::new() },
+    );
     let dc_io = d_io.checks.iter().find(|c| c.name == "registration:cursor").expect("doctor cursor io check");
     assert_eq!(dc_io.status, CheckStatus::Fail);
     assert_eq!(words(Some(&dc_io.message), &cursor_dir), "Can't read <path>: it is a folder, not a config file");
@@ -206,8 +220,11 @@ fn valid_configs_with_siblings_still_uninstall_cleanly() {
     let hermes_init = "model: fast\nmcp_servers:\n  other: {command: npx, args: [\"a\"]}\n";
     std::fs::write(&hermes_cfg, hermes_init).expect("write hermes");
 
-    let p =
-        plan(&host, &PlanRequest { clients: vec!["cursor".into(), "hermes".into()], all_detected: false, command: cmd, include_skill: true }).expect("plan");
+    let p = plan(
+        &host,
+        &PlanRequest { clients: vec!["cursor".into(), "hermes".into()], all_detected: false, command: cmd, include_skill: true, session_server: Vec::new() },
+    )
+    .expect("plan");
     assert_eq!(apply(&p).status, "configured");
 
     let u = uninstall(&host);

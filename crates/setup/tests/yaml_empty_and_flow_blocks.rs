@@ -172,7 +172,13 @@ fn next_line_flow_blocks_and_child_indent_flow_tokens_are_refused() {
 
     let mut host = Host::with_home(dir.path());
     host.env.insert("HERMES_HOME".into(), hermes_dir.display().to_string());
-    let req = PlanRequest { clients: vec!["hermes".into()], all_detected: false, command: vec![cli.display().to_string(), "mcp".into()], include_skill: false };
+    let req = PlanRequest {
+        clients: vec!["hermes".into()],
+        all_detected: false,
+        command: vec![cli.display().to_string(), "mcp".into()],
+        include_skill: false,
+        session_server: Vec::new(),
+    };
     let p = plan(&host, &req).unwrap();
     assert!(p.blocked, "{:?}", p.actions);
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), trap_owned);
@@ -248,7 +254,7 @@ fn hermes_setup_works_with_spaced_braces_and_refuses_multiline_flow_entry() {
     std::fs::write(&cli, "").unwrap();
     let cmd = vec![cli.display().to_string(), "mcp".into()];
 
-    let req = PlanRequest { clients: vec!["hermes".into()], all_detected: false, command: cmd, include_skill: false };
+    let req = PlanRequest { clients: vec!["hermes".into()], all_detected: false, command: cmd, include_skill: false, session_server: Vec::new() };
     let p = plan(&host, &req).unwrap();
     assert!(!p.blocked, "{:?}", p.actions);
     assert_eq!(apply(&p).status, "configured");
