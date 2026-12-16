@@ -21,6 +21,11 @@ jobs:
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
+      os: '["ubuntu-24.04","windows-2022"]'
+      # Keep Ubuntu on every PR; select Windows for platform/build changes or full-ci.
+      select-os: '["windows-2022"]'
+      select-crates: craft-anything-platform
+      windows-command: cargo test --locked -p craft-anything-platform
       # Same craft-fonts commit as release.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       packages: >-

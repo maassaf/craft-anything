@@ -1866,8 +1866,12 @@ Owner: open · Status: in progress
 - [x] Windows: setup and doctor take the user profile (USERPROFILE) for home, as the apps do,
       not HOME, which MSYS2 and Cygwin shells point at their own folder.
       — claimed: Plastic-time, branch bugfix/r2.2-windows-home-is-the-user-profile
-- [ ] CI runs the tests on Ubuntu only, so `cfg(windows)` tests (search paths, consoles, Job
-      Objects) are checked only on contributors' machines: run them on a Windows runner too
+- [x] Run the locked `craft-anything-platform` suite on Windows Server 2022 through the
+      shared CI gate. PRs select Windows for platform/build changes;
+      pushes to main and manual runs include it. [Upstream shared-gate result](https://github.com/storytold/craft-anything/actions/runs/47176957550/job/144505634259).
+      The shared selector also supports `full-ci` once a maintainer adds that label here.
+      This covers the platform package, not the full Windows workspace or desktop UI.
+      — claimed: Afloat16, branch test/r2.2-windows-platform-ci
 - [x] "Claude Code on <ssh host>" is offered for any SSH host, whether or not it has Claude Code
       (#62). Done: the suggestions stay, but adding one in Settings → AI or the CLI runs
       `ssh <host> -- <program> --version` with the program named by the suggestion or the one the
