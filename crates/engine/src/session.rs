@@ -242,7 +242,18 @@ impl Session {
 
     pub fn add_target(&mut self, target: Target) -> TargetId {
         let id = target.id.clone();
-        let annotations = self.project.as_ref().and_then(|p| p.load_annotations(&target.sha256).ok()).unwrap_or_default();
+        let annotations = self
+            .project
+            .as_ref()
+            .and_then(|p| match p.load_annotations(&target.sha256) {
+                Ok(annotations) => Some(annotations),
+                Err(error) if error.code == ErrorCode::NotFound => None,
+                Err(error) => {
+                    log::warn!("couldn't load the saved annotations for {}: {}", target.path.display(), error.message);
+                    None
+                }
+            })
+            .unwrap_or_default();
         self.targets.insert(id.clone(), OpenTarget { target, annotations, cursor: Cursor::default(), ext: Extensions::default() });
         self.active = Some(id.clone());
         id
@@ -778,5 +789,46 @@ mod tests {
         session.open_project(project).unwrap();
         assert_eq!(session.target(&id_a).unwrap().annotations.names.get(&0x1004).map(String::as_str), Some("edited_in_memory"));
         assert!(!session.target(&id_a).unwrap().annotations.names.contains_key(&0x1000));
+    }
+
+    /// A target with no saved annotations opens quietly; one whose saved annotations can't be read
+    /// still opens with none, and says why.
+    #[test]
+    fn adding_a_target_warns_about_unreadable_annotations_but_not_missing_ones() {
+        use craft_anything_platform::sync::Mutex;
+        struct Capture(Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                if record.level() == log::Level::Warn {
+                    self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(record.args().to_string());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
+        let _ = log::set_logger(&CAPTURE);
+        log::set_max_level(log::LevelFilter::Warn);
+        let warnings_about = |name: &str| CAPTURE.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|m| m.contains(name)).count();
+
+        let dir = crate::testing::temp_dir();
+        let project = Project::create(&dir.join("p.cany"), "P", Purpose::Education).unwrap();
+        let mut session = Session::isolated(&dir.join("cfg"));
+        session.open_project(project.clone()).unwrap();
+
+        let missing = Target::from_bytes(dir.join("missing-annotations.bin"), "missing-annotations.bin".into(), b"\x7fELF\x02\x01 one".to_vec());
+        let id = session.add_target(missing);
+        assert!(session.target(&id).unwrap().annotations.comments.is_empty());
+        assert_eq!(warnings_about("missing-annotations.bin"), 0, "no saved annotations is the normal first use");
+
+        let corrupt = Target::from_bytes(dir.join("corrupt-annotations.bin"), "corrupt-annotations.bin".into(), b"\x7fELF\x02\x01 two".to_vec());
+        let saved = project.root.join("annotations");
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::write(saved.join(format!("{}.json", corrupt.sha256)), b"not json").unwrap();
+        let id = session.add_target(corrupt);
+        assert!(session.target(&id).unwrap().annotations.comments.is_empty());
+        assert_eq!(warnings_about("corrupt-annotations.bin"), 1, "unreadable saved annotations are reported");
     }
 }
