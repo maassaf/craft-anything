@@ -285,7 +285,13 @@ impl Inbox {
     /// Call only after the request is gone or tombstoned. A contender with the old handle,
     /// or a newly created sidecar, still has to observe that irreversible terminal state.
     fn clear_request_lock(&self, id: &str) {
-        let Ok(path) = self.request_lock_path(id) else { return };
+        let path = match self.request_lock_path(id) {
+            Ok(path) => path,
+            Err(error) => {
+                log::warn!("Couldn't locate a finished question's lock: {}", error.message);
+                return;
+            }
+        };
         if let Err(error) = std::fs::remove_file(&path)
             && error.kind() != std::io::ErrorKind::NotFound
         {

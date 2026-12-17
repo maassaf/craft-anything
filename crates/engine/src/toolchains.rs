@@ -66,7 +66,14 @@ struct Table {
 /// Built-in toolchains in detection order. A malformed catalogue is covered by a regression test.
 pub fn catalogue() -> &'static [Toolchain] {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    &TABLE.get_or_init(|| toml::from_str(include_str!("toolchains.toml")).unwrap_or_default()).toolchain
+    &TABLE
+        .get_or_init(|| {
+            toml::from_str(include_str!("toolchains.toml")).unwrap_or_else(|error| {
+                log::error!("the built-in toolchain catalogue is malformed: {error}");
+                Table::default()
+            })
+        })
+        .toolchain
 }
 
 /// The first toolchain whose marker files exist in this folder.
