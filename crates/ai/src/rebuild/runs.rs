@@ -38,6 +38,8 @@ pub struct RunSet {
     starter: Starter,
     /// A [`keep_queue_moving`] thread is looking after the queue.
     watched: bool,
+    /// No run starts: each one queues, see [`RunSet::set_held`].
+    held: bool,
 }
 
 impl std::fmt::Debug for RunSet {
@@ -49,7 +51,7 @@ impl std::fmt::Debug for RunSet {
 impl RunSet {
     /// At most `limit` runs work at once (at least one).
     pub fn new(limit: usize) -> RunSet {
-        RunSet { limit: limit.max(1), runs: HashMap::new(), queue: VecDeque::new(), starter: Box::new(RebuildRun::start_prepared), watched: false }
+        RunSet { limit: limit.max(1), runs: HashMap::new(), queue: VecDeque::new(), starter: Box::new(RebuildRun::start_prepared), watched: false, held: false }
     }
 
     /// Start runs another way (a fork's runner, or a test's).
@@ -65,6 +67,14 @@ impl RunSet {
 
     pub fn limit(&self) -> usize {
         self.limit
+    }
+
+    /// While held, no run starts: [`RunSet::start`] queues each one and [`RunSet::poll`] starts
+    /// none from the queue. The app holds runs while an update installs, because the update
+    /// closes the app. A queued run is saved as any queued run is, and starts once runs are no
+    /// longer held.
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
     }
 
     /// Start a run on `ws`, or queue it when `limit` are already working. A project that is
@@ -83,7 +93,7 @@ impl RunSet {
         // choices, rather than writing them back from the caller's older project snapshot.
         ws.reload()?;
         let saved = queued_request::restore(&ws, &mut opts)?;
-        if self.active() < self.limit && self.queue.is_empty() {
+        if !self.held && self.active() < self.limit && self.queue.is_empty() {
             let root = ws.root.clone();
             let run = (self.starter)(hub, ws.clone(), opts)?;
             queued_request::finished(&ws, saved.as_ref());
@@ -106,7 +116,7 @@ impl RunSet {
         for (root, run) in &mut self.runs {
             out.extend(run.poll().into_iter().map(|e| (root.clone(), e)));
         }
-        while self.active() < self.limit {
+        while !self.held && self.active() < self.limit {
             let Some((ws, opts)) = self.queue.pop_front() else { break };
             // The project as it is now (its Builder may have been changed while it waited), the copy
             // `RebuildRun::start` reads too.

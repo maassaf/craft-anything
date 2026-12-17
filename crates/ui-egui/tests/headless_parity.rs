@@ -231,7 +231,7 @@ const PLUMBING: &[(&str, &str)] = &[
     ("handle_done", "a job's result"), ("tool_done", "a job's result"),
     ("apply_backends", "shows a numbered worker snapshot shared by the existing Settings actions"),
     ("select_backend", "part of choose_backend; also selects an AI that finished connecting"),
-    ("tick", "the frame loop"), ("show", "drawing"), ("draw", "drawing"), ("toasts", "drawing"), ("shortcuts", "keys"),
+    ("tick", "the frame loop"), ("background", "the frame loop, also while the window is hidden"), ("show", "drawing"), ("draw", "drawing"), ("toasts", "drawing"), ("shortcuts", "keys"),
     ("builder_backend", "part of start_make"), ("need_builder", "part of start_make"), ("start_run", "part of start_make"), ("start_run_with", "part of start_run and continue_build"),
     ("resume", "part of follow_up"), ("resume_with_notes", "part of follow_up and poll_run; carries saved waiting-note identities"),
     ("read_conversation", "requests an existing project's display snapshot without changing its conversation"),

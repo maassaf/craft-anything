@@ -274,7 +274,7 @@ pub fn update(app: &mut CraftApp, ctx: &egui::Context) {
     for action in picked {
         match action {
             Action::Updates => app.updates.check(ctx),
-            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Quit => crate::closing::quit(ctx),
             Action::Url(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             // Already in the frame's input (`feed`).
             Action::Edit(_) => {}

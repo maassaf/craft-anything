@@ -150,6 +150,22 @@ pub fn bring_to_front(pid: u32) -> bool {
     }
 }
 
+/// Hide this app, as Command-H does on macOS: its windows go away and it keeps running in the Dock,
+/// and a click on its Dock icon shows them again. False when the app wasn't hidden: the call isn't
+/// on the main thread, or this system isn't macOS.
+pub fn hide_this_app() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+        objc2_app_kit::NSApplication::sharedApplication(mtm).hide(None);
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// Linux: a window on the X display (an X11 session, or XWayland under Wayland).
 #[cfg(target_os = "linux")]
 pub fn capture_window(pid: u32, app_name: Option<&str>) -> Result<WindowShot, ToolError> {

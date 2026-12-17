@@ -42,9 +42,11 @@ x11rb = { version = "0.13", default-features = false, features = ["image"] }
 # Whether Screen Recording is allowed (a safe call; xcap uses the same crate).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = "0.3"
-# Asking a pictured app to quit before it's killed, and bringing a pin's app to the front (safe
-# calls; xcap already brings this crate).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+# Asking a pictured app to quit before it's killed, bringing a pin's app to the front, and hiding
+# this app when its window closes (safe calls; xcap already brings this crate).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSApplication", "NSResponder"] }
+# The main thread check that AppKit calls need (safe; already in the tree through objc2-app-kit).
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["signal", "process"] }
