@@ -70,7 +70,8 @@ impl Default for Interrupt {
     about = "Craft Anything on the command line: every tool, the MCP server, setup and doctor."
 )]
 #[command(after_help = "Every tool is also a subcommand: `craft-anything-cli commands` lists them, `craft-anything-cli <tool> --help` shows its options.\n\
-When a tool has its own --format option (core-target-open, ...), --format after the tool name goes to the tool; pick the output with --output-format (or --format before the tool name). `report` has no format option of its own: use `report --html` for HTML.")]
+When a tool has its own --format option (core-target-open, ...), --format after the tool name goes to the tool; pick the output with --output-format (or --format before the tool name). `report` has no format option of its own: use `report --html` for HTML.\n\
+`--json` before a tool name, or bare after it, means `--format json`; `--json '{..}'`, `--json=@file.json` or `--json -` after a tool name gives the tool's parameters. Each option may be given once (list options repeat), a value that starts with - is written `--option=-value`, and `--` ends the options.")]
 pub struct Cli {
     /// Where state lives and whose home `setup` configures: this computer's, unless a test gives another.
     #[arg(skip)]
@@ -79,7 +80,7 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = Format::Json, alias = "output-format")]
     pub format: Format,
     /// Shorthand for --format json.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, conflicts_with = "format")]
     pub json: bool,
     /// A project folder (`*.cany`): evidence, memory and the journal are kept there. Created if missing.
     #[arg(long, global = true)]
@@ -891,22 +892,25 @@ fn report(io: &mut Io<'_>, cli: &Cli, path: Option<&str>, format: &str, out_file
     }
 }
 
+/// Runs `craft-anything-cli <tool> [options] [arguments]`. The global flags written after the tool's name are
+/// read first, so the engine is built with them; tool_args then checks every word against the tool's schema
+/// (and takes `--project`, and a bare `--json`, itself) before anything runs.
 fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
     let Some((name, rest)) = args.split_first() else { return usage(io, UsageError::MissingCommand) };
-    // Global flags written after the tool name land here; pick them out.
     let mut f = f;
-    let (mut allow_run_after, mut deep, mut clean_room) = (false, cli.deep, cli.clean_room);
-    let mut rest_args = Vec::new();
+    let (mut allow_run_after, mut deep, mut clean_room, mut compact_after) = (false, cli.deep, cli.clean_room, false);
     let mut it = rest.iter().peekable();
-    // `--format` and `--project` are left to tool_args when the tool has an option of that name
-    // (`project-show --project <folder>`); otherwise they're the global flags.
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--" => break,
             "--allow-run" => allow_run_after = true,
             "--deep" => deep = true,
             "--clean-room" => clean_room = true,
-            "--json" if it.peek().is_none_or(|n| !(n.starts_with('{') || n.starts_with('@') || n.as_str() == "-")) => f = Format::Json,
-            _ => rest_args.push(a.clone()),
+            "--compact" => compact_after = true,
+            // Bare, `--json` is the shorthand for `--format json`; with parameters after it (`{`, `@file` or
+            // `-`) it is the tool's own `--json`, which tool_args reads.
+            "--json" if it.peek().is_none_or(|n| !tool_args::is_json_params(n)) => f = Format::Json,
+            _ => {}
         }
     }
     // The engine first (tools from higher layers are only known through it), with the project
@@ -921,7 +925,6 @@ fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
     let allow_run = cli.allow_run || allow_run_for(io, caller(), allow_run_after);
     // `--compact` after the tool name is the global flag too, unless the tool has an option of that
     // name (settled below). Set now, so that an engine that fails to start prints compact as well.
-    let compact_after = rest_args.iter().any(|a| a == "--compact");
     io.pretty = !(cli.compact || compact_after);
     let mut cli = Cli {
         format: f,
@@ -935,6 +938,7 @@ fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
         command: Command::Commands,
         context: cli.context.clone(),
     };
+    let project_before = cli.project.clone();
     let mut engine = match make_engine_in(&cli.context, cli.project.as_deref(), cli.deep_for_run()) {
         Ok(e) => e,
         Err(e) => return fail(io, &e, f),
@@ -943,37 +947,37 @@ fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
         return usage(io, UsageError::UnknownCommand(name.clone()));
     };
     let schema = engine.registry().input_schema(&spec);
-    let tool_has_project = schema.pointer("/properties/project").is_some();
-    if !tool_has_project && let Some(i) = rest_args.iter().position(|a| a == "--project") {
-        let Some(p) = rest_args.get(i + 1).cloned() else { return usage(io, UsageError::ProjectNeedsFolder) };
-        rest_args.drain(i..i + 2);
-        cli.project = Some(PathBuf::from(p));
-        engine = match make_engine_in(&cli.context, cli.project.as_deref(), cli.deep_for_run()) {
-            Ok(e) => e,
-            Err(e) => return fail(io, &e, f),
-        };
-    }
     let takes_compact = schema.pointer("/properties/compact").is_some();
-    if !takes_compact {
-        rest_args.retain(|a| a != "--compact");
-    }
     io.pretty = !(cli.compact || (compact_after && !takes_compact));
-    let cli = &cli;
-    let rest = rest_args.as_slice();
     let inv = match tool_args::parse(&spec, &schema, rest) {
         Ok(i) => i,
         Err(e) => return usage(io, e),
     };
+    if inv.version {
+        io.line(&format!("craft-anything-cli {} {}", spec.cli_name(), env!("CARGO_PKG_VERSION")));
+        return 0;
+    }
+    if inv.help {
+        io.line(&tool_args::help(&spec, &schema));
+        return 0;
+    }
     if let Some(v) = &inv.output_format {
         match <Format as clap::ValueEnum>::from_str(v, true) {
             Ok(v) => f = v,
             Err(_) => return usage(io, UsageError::OutputFormat),
         }
     }
-    if inv.help {
-        io.line(&tool_args::help(&spec, &schema));
-        return 0;
+    // A `--project` after the tool name opens that project, but only now that its options have checked out.
+    if let Some(dir) = &inv.project {
+        cli.project = Some(PathBuf::from(dir));
     }
+    if cli.project.as_deref() != project_before.as_deref() {
+        engine = match make_engine_in(&cli.context, cli.project.as_deref(), cli.deep_for_run()) {
+            Ok(e) => e,
+            Err(e) => return fail(io, &e, f),
+        };
+    }
+    let cli = &cli;
     let cancel = interrupt_token(io, &cli.context);
     let result = match (&inv.open_path, spec.requires) {
         (Some(path), _) => with_target(&engine, cli, &cancel, path, &inv.open_params, || engine.call(spec.id, inv.params.clone(), call_options(cli, &cancel))),

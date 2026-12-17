@@ -17,8 +17,6 @@ pub enum UsageError {
     Log(String),
     #[error("mcp serves this process's own standard input and output: run the craft-anything-cli binary, not a call with given writers or input")]
     McpNeedsProcessStdio,
-    #[error("--project needs a folder")]
-    ProjectNeedsFolder,
     #[error("--output-format needs one of json, jsonl, md, text, csv, tsv")]
     OutputFormat,
     #[error("{command} needs a target: craft-anything-cli {command} <path> …")]
