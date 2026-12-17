@@ -78,6 +78,12 @@ contents:
   - src: ${STAGE}/usr/share/
     dst: /usr/share/
     type: tree
+  # Debian's zsh reads vendor-completions, not /usr/share/zsh/site-functions as Fedora's and openSUSE's do
+  # (its debian/rules sets --enable-additional-fpath). Dropped, like the CLI's other lines, without the CLI.
+  - src: /usr/share/zsh/site-functions/_craft-anything-cli #cli
+    dst: /usr/share/zsh/vendor-completions/_craft-anything-cli #cli
+    type: symlink #cli
+    packager: deb #cli
 
 scripts:
   postinstall: packaging/linux/postinst.sh
