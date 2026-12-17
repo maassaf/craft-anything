@@ -517,10 +517,23 @@ fn build_file_edit(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
 }
 
 fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    // The operator selects this for the entire process. Neither the project nor a tool call
+    // can switch a rejected command back to the host shell. Even an empty value is an opt-in.
+    let runner = std::env::var_os("CRAFT_ANYTHING_ISOLATED_BUILD").map(PathBuf::from);
+    build_command_with(ctx, params, runner.as_deref())
+}
+
+fn build_command_with(ctx: &mut Ctx<'_>, params: Value, runner: Option<&Path>) -> Result<ToolOutput, ToolError> {
     let p: CommandParams = parse_params(params)?;
     let ws = workspace(ctx)?;
     let app = ws.app_dir();
-    std::fs::create_dir_all(&app).map_err(|e| ToolError::io(app.display(), e))?;
+    if runner.is_some() {
+        if p.command != "node --run build" || ws.manifest.app_in_root {
+            return Err(ToolError::invalid("The isolated build check accepts only `node --run build` in a generated app/ folder."));
+        }
+    } else {
+        std::fs::create_dir_all(&app).map_err(|e| ToolError::io(app.display(), e))?;
+    }
     // Asked under the name of the shell that runs it, so a command cmd reads differently isn't
     // judged as Bash would read it. Commands run in app/, so the approval and recheck resolve
     // paths from there too.
@@ -532,8 +545,6 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     }
     let inner = app.join("app");
     let had_inner = inner.is_dir();
-    // The same value the approval was asked under: Unknown never comes from here.
-    let (program, flag) = if shell == CommandShell::Cmd { ("cmd", "/C") } else { ("sh", "-c") };
     let cancel = ctx.cancel.clone();
     // Read again: the person may have lowered the project's limit while the command waited for
     // approval. A project that can't be read now doesn't run it.
@@ -541,16 +552,33 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     let ceiling = ctx.session.settings.build.command_limit_for(&now.manifest);
     let limit = command_limit(p.timeout_secs, ceiling);
     ctx.report(None, format!("Running {}", p.command.chars().take(120).collect::<String>()));
-    let out = Process::new(program)
-        .args([flag, p.command.as_str()])
-        .cwd(&app)
-        .timeout(limit)
-        .stdout_cap(4 * 1024 * 1024)
-        .stderr_cap(4 * 1024 * 1024)
-        .cancel_when(move || cancel.is_cancelled())
-        .label("the build command")
-        .run()
-        .map_err(|e| explain_time_limit(e, limit, ceiling))?;
+    let out = if let Some(path) = runner {
+        if now.manifest.app_in_root || !really_inside(&ws.root, &app) {
+            return Err(ToolError::invalid("The isolated build check needs a generated app/ folder inside this project."));
+        }
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        {
+            craft_anything_platform::isolated_build::check(path, &app, limit, std::sync::Arc::new(move || cancel.is_cancelled()))
+        }
+        #[cfg(not(all(windows, target_arch = "aarch64")))]
+        {
+            let _ = path;
+            Err(ToolError::new(ErrorCode::FeatureMissing, "The isolated build check requires Windows on ARM64."))
+        }
+    } else {
+        // The same value the approval was asked under: Unknown never comes from here.
+        let (program, flag) = if shell == CommandShell::Cmd { ("cmd", "/C") } else { ("sh", "-c") };
+        Process::new(program)
+            .args([flag, p.command.as_str()])
+            .cwd(&app)
+            .timeout(limit)
+            .stdout_cap(4 * 1024 * 1024)
+            .stderr_cap(4 * 1024 * 1024)
+            .cancel_when(move || cancel.is_cancelled())
+            .label("the build command")
+            .run()
+    }
+    .map_err(|e| explain_time_limit(e, limit, ceiling))?;
     let tail = |s: String| -> String {
         let skip = s.len().saturating_sub(OUTPUT_TAIL);
         let mut start = skip;
@@ -567,6 +595,12 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
         "stdout": tail(out.stdout_text()),
         "stderr": tail(out.stderr_text()),
     });
+    if runner.is_some() {
+        v["ran_in"] = json!("read-only copy of app/");
+        v["isolated"] = json!(true);
+        v["note"] = json!("Offline check only. Temporary build output was discarded; no files were installed in the project.");
+        return Ok(ToolOutput::Value(v));
+    }
     // A model that reads file paths and commands from one base starts with `cd app`, or makes its
     // project with `cargo new app`, from inside app/.
     let first = p.command.split(['&', ';', '\n']).next().unwrap_or_default().trim().replace('\\', "/");
@@ -902,6 +936,63 @@ mod tests {
         // Dev servers never exit: refused before anything runs.
         let err = call(&e, "build_command_run", json!({"command": "npm run dev"})).unwrap_err();
         assert!(err.message.contains("dev servers"), "{}", err.message);
+    }
+
+    fn isolated_command(e: &Engine, runner: &Path, command: &str) -> Result<Value, ToolError> {
+        let mut session = e.session();
+        let mut ctx = Ctx { tool: "build_command_run", session: &mut session, cancel: crate::CancelToken::default(), progress: &|_| {}, caller: Caller::Mcp };
+        build_command_with(&mut ctx, json!({"command": command}), Some(runner)).map(|o| o.to_json()["result"].clone())
+    }
+
+    #[test]
+    fn requiring_isolation_never_falls_back_to_the_host_shell() {
+        let (_d, ws, e) = building();
+        let app = ws.app_dir();
+        std::fs::create_dir_all(&app).unwrap();
+        let runner = ws.root.join("unverified.exe");
+        std::fs::write(&runner, b"not the supported runner").unwrap();
+        std::fs::write(app.join("package.json"), r#"{"scripts":{"build":"echo built > host-marker"}}"#).unwrap();
+        for command in ["echo host > host-marker", "node --run build && echo host > host-marker"] {
+            assert_eq!(isolated_command(&e, &runner, command).unwrap_err().code, ErrorCode::BadInput);
+        }
+        for path in [runner.as_path(), Path::new("")] {
+            assert_eq!(isolated_command(&e, path, "node --run build").unwrap_err().code, ErrorCode::FeatureMissing);
+        }
+        assert!(!app.join("host-marker").exists());
+    }
+
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    #[test]
+    fn isolated_build_keeps_the_project_read_only_and_returns_both_streams() {
+        let Some(runner) = std::env::var_os("CRAFT_ANYTHING_TEST_ISOLATED_BUILD") else {
+            assert!(
+                std::env::var_os("CRAFT_ANYTHING_TEST_ISOLATED_BUILD_REQUIRED").is_none_or(|s| s.is_empty()),
+                "The live isolated build needs CRAFT_ANYTHING_TEST_ISOLATED_BUILD."
+            );
+            eprintln!("skipped: no test runner set in CRAFT_ANYTHING_TEST_ISOLATED_BUILD");
+            return;
+        };
+        let (_d, ws, e) = building();
+        let app = ws.app_dir();
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("index.html"), "offline marker").unwrap();
+        let check = |script: &str| {
+            std::fs::write(app.join("package.json"), json!({"scripts":{"build":script}}).to_string()).unwrap();
+            isolated_command(&e, Path::new(&runner), "node --run build").unwrap()
+        };
+        let result = check(r#"type index.html > "%CRAFT_BUILD_OUT%\page" && type "%CRAFT_BUILD_OUT%\page" && echo diagnostic 1>&2"#);
+        assert_eq!(result["exit_code"], 0, "{result}");
+        assert_eq!(result["succeeded"], true);
+        assert_eq!(result["isolated"], true);
+        assert!(result["stdout"].as_str().unwrap().contains("offline marker"));
+        assert!(result["stderr"].as_str().unwrap().contains("diagnostic"));
+        // Node --run reports a failed script as 1, not the nested shell's exit code.
+        let denied = check("echo trying && echo changed > index.html");
+        assert_eq!(denied["exit_code"], 1, "{denied}");
+        assert_eq!(denied["succeeded"], false);
+        assert!(denied["stdout"].as_str().unwrap().contains("trying"));
+        assert!(!denied["stderr"].as_str().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(app.join("index.html")).unwrap(), "offline marker");
     }
 
     /// R5.4: a local model ran `cd app && cargo build` from inside app/, reading file paths and

@@ -268,6 +268,24 @@ Choosing "always allow" for `npm` lets every later npm command run without askin
 for a project whose dependencies you trust. To install npm packages without their install scripts,
 run `npm install --ignore-scripts`.
 
+**Optional offline build check (Windows 11 ARM64).** In an interactive session, set
+`CRAFT_ANYTHING_ISOLATED_BUILD` before starting Craft Anything to the absolute path of the
+ARM64 `wxc-exec.exe` from [MXC 1.2.0](https://github.com/microsoft/mxc/releases/tag/v1.2.0).
+Install Node.js 24.22.3 ARM64 under `%ProgramFiles%\nodejs`. Neither tool is bundled or
+downloaded by Craft Anything. It checks both executables against the tested versions.
+
+While set, the built-in `build_command_run` accepts **only** `node --run build` in a generated
+`app/`, with the usual approvals. It refuses in-place projects, unsupported hosts and unavailable
+isolation instead of retrying on the host. Unset the variable and restart to restore normal commands.
+This does not isolate other tools, automatic project checks, or external agents' own commands.
+
+The check uses a read-only copy of `package.json` and, if present, `index.html`, `build.js`,
+`build.mjs` and `build.cjs` from `app/`. Keep credentials out of these inputs. There is no install
+step or network access. Write to `CRAFT_BUILD_OUT` inside the check; output files, temporary files
+and caches are discarded, not published. The result reports the exit code and command output.
+The runtime can create its own windows; the policy isolates window handles and denies clipboard
+access and synthetic input. This requires native process isolation, tested on Windows 11 25H2.
+
 ## Downloads
 
 On GitHub, the [latest release](https://github.com/storytold/craft-anything/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/craft-anything/releases) has earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.

@@ -11,6 +11,8 @@ pub mod cancel;
 pub mod capture;
 pub mod display;
 pub mod fs;
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub mod isolated_build;
 pub mod process;
 pub mod retry;
 pub mod serve;
